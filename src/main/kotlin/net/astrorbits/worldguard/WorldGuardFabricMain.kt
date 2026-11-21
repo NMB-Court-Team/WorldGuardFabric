@@ -1,0 +1,16 @@
+package net.astrorbits.worldguard
+
+import net.fabricmc.api.ModInitializer
+import net.minecraft.resources.Identifier
+import org.slf4j.Logger
+import org.slf4j.LoggerFactory
+
+object WorldGuardFabricMain : ModInitializer {
+    const val MOD_ID = "worldguardfabric"
+    val LOGGER: Logger = LoggerFactory.getLogger("WorldGuardFabric")
+
+    fun id(path: String): Identifier = Identifier.fromNamespaceAndPath(MOD_ID, path)
+
+    override fun onInitialize() {
+    }
+}

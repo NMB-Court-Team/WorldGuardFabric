@@ -1,0 +1,39 @@
+{
+    "schemaVersion": 1,
+    "id": "worldguardfabric",
+    "version": "${version}",
+    "name": "WorldGuardFabric",
+    "description": "Fabric version of World Guard.",
+    "authors": [],
+    "contact": {},
+    "license": "GPL-3.0",
+    "icon": "assets/worldguardfabric/icon.png",
+    "environment": "*",
+    "entrypoints": {
+        "client": [
+            {
+                "value": "net.astrorbits.worldguard.client.WorldGuardFabricClient",
+                "adapter": "kotlin"
+            }
+        ],
+        "main": [
+            {
+                "value": "net.astrorbits.worldguard.WorldGuardFabricMain",
+                "adapter": "kotlin"
+            }
+        ]
+    },
+    "mixins": [
+        "worldguardfabric.mixins.json",
+        {
+            "config": "worldguardfabric.client.mixins.json",
+            "environment": "client"
+        }
+    ],
+    "depends": {
+        "fabricloader": ">=${loader_version}",
+        "fabric-language-kotlin": ">=${kotlin_loader_version}",
+        "fabric-api": "*",
+        "minecraft": "${minecraft_version}"
+    }
+}
