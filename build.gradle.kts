@@ -168,7 +168,22 @@ val prepareRunMods = tasks.register("prepareRunMods") {
         listOf("run-client", "run-server").forEach { runDir ->
             val modsDir = layout.projectDirectory.dir("$runDir/mods").asFile
             modsDir.mkdirs()
-            jars.forEach { jar -> jar.copyTo(File(modsDir, jar.name), overwrite = true) }
+            jars.forEach { jar ->
+                val target = File(modsDir, jar.name)
+                // 内容相同就跳过：开发服/客户端运行时仍持有旧 jar，删除会失败。
+                if (target.isFile && target.length() == jar.length() && target.lastModified() == jar.lastModified()) {
+                    return@forEach
+                }
+                // 上一次开发运行可能仍持有该 jar（Windows 文件锁）；保留旧副本并给出提示。
+                if (target.exists() && !target.delete()) {
+                    logger.warn(
+                        "Cannot replace $target (file is locked, is a dev client/server still running?); " +
+                            "keeping the existing copy."
+                    )
+                    return@forEach
+                }
+                jar.copyTo(target, overwrite = true)
+            }
         }
     }
 }

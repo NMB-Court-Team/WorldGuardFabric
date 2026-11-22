@@ -1,0 +1,138 @@
+package net.astrorbits.worldguard.bootstrap
+
+import com.sk89q.minecraft.util.commands.SimpleInjector
+import com.sk89q.worldguard.WorldGuard
+import com.sk89q.worldguard.commands.DebuggingCommands
+import com.sk89q.worldguard.commands.GeneralCommands
+import com.sk89q.worldguard.commands.ProtectionCommands
+import com.sk89q.worldguard.commands.ToggleCommands
+import com.sk89q.worldguard.fabric.FabricWorldGuardPlatform
+import net.astrorbits.worldguard.WorldGuardFabricMain
+import net.astrorbits.worldguard.command.WGCommandRoots
+import net.astrorbits.worldguard.command.WGCommandsManager
+import net.astrorbits.worldguard.command.WGDebugSuggestCommand
+import net.fabricmc.fabric.api.command.v2.CommandRegistrationCallback
+import net.fabricmc.fabric.api.event.lifecycle.v1.ServerLifecycleEvents
+import net.fabricmc.fabric.api.event.lifecycle.v1.ServerTickEvents
+import net.fabricmc.fabric.api.networking.v1.ServerPlayConnectionEvents
+import net.fabricmc.loader.api.FabricLoader
+import java.nio.file.Files
+
+/**
+ * WorldGuard 的启动装配：构造平台、注册命令、接生命周期与 tick。
+ *
+ * 时序要点：
+ * - 模组初始化阶段只做"无副作用"的准备工作（建平台对象、注册命令与事件），
+ *   因为此时 WorldEdit 的平台可能还没注册、服务端世界也还没加载。
+ * - 服务端进入 `SERVER_STARTED` 后先记录服务端句柄，真正加载配置和区域数据
+ *   （`WorldGuard.setup()`）放到下一个 tick，等其它模组把 WorldEdit 注册表填好。
+ * - 关闭时先停区域存储（落盘）再停会话，最后断开服务端引用。
+ */
+object WGBootstrap {
+
+    /** 平台实例；由 `init()` 创建，服务端停止时只关闭其内部组件，引用保留。 */
+    private var platform: FabricWorldGuardPlatform? = null
+
+    /** 命令管理器，供补全引擎与调试命令共用。 */
+    private var commands: WGCommandsManager? = null
+
+    private var started = false
+
+    /** 是否还需要在下一个服务端 tick 里执行 `WorldGuard.setup()`。 */
+    private var pendingSetup = false
+
+    private var tickCounter = 0
+
+    /**
+     * 由 `WorldGuardFabricMain.onInitialize` 调用的入口。
+     */
+    fun init() {
+        val configDir = FabricLoader.getInstance().configDir.resolve("worldguard")
+        Files.createDirectories(configDir)
+
+        val newPlatform = FabricWorldGuardPlatform()
+        platform = newPlatform
+        WorldGuard.getInstance().setPlatform(newPlatform)
+
+        val manager = createCommandsManager()
+        commands = manager
+
+        CommandRegistrationCallback.EVENT.register { dispatcher, _, _ ->
+            WGCommandRoots.register(dispatcher, manager)
+            WGDebugSuggestCommand.register(dispatcher)
+        }
+
+        ServerLifecycleEvents.SERVER_STARTED.register { server ->
+            FabricWorldGuardPlatform.setServer(server)
+            newPlatform.configDir = configDir
+            // 推迟到下一 tick 真正装配：WorldEdit 的注册表由其他模组在 SERVER_STARTED
+            // 里初始化，而同事件的回调顺序不由本模组决定，逐个 tick 之后才稳定可用。
+            pendingSetup = true
+        }
+
+        ServerLifecycleEvents.SERVER_STOPPING.register {
+            started = false
+            pendingSetup = false
+            runCatching {
+                if (WorldGuard.getInstance().platform != null) {
+                    WorldGuard.getInstance().disable()
+                }
+            }.onFailure { e ->
+                WorldGuardFabricMain.LOGGER.error("Failed to disable WorldGuard cleanly.", e)
+            }
+            newPlatform.shutdown()
+            FabricWorldGuardPlatform.setServer(null)
+        }
+
+        ServerTickEvents.END_SERVER_TICK.register {
+            if (pendingSetup) {
+                pendingSetup = false
+                try {
+                    // setup() 内部会通过 platform.load() 完成配置/区域/会话的装配。
+                    WorldGuard.getInstance().setup()
+                    started = true
+                    WorldGuardFabricMain.LOGGER.info("WorldGuard enabled.")
+                } catch (e: Throwable) {
+                    started = false
+                    WorldGuardFabricMain.LOGGER.error("Failed to initialize WorldGuard; region protection is disabled.", e)
+                }
+            }
+            if (!started) {
+                return@register
+            }
+            tickCounter++
+            if (tickCounter >= TICKS_PER_SECOND) {
+                tickCounter = 0
+                newPlatform.fabricSessionManager?.tick()
+            }
+        }
+
+        ServerPlayConnectionEvents.JOIN.register { handler, _, _ ->
+            if (started) {
+                newPlatform.fabricSessionManager?.onPlayerJoin(handler.player)
+            }
+        }
+    }
+
+    /**
+     * 返回当前平台；只有 `init()` 尚未执行时才返回 null（服务端停止不清空该引用）。
+     */
+    fun platformOrNull(): FabricWorldGuardPlatform? = platform
+
+    /**
+     * 返回当前命令管理器，供补全使用。
+     */
+    fun commandsOrNull(): WGCommandsManager? = commands
+
+    private fun createCommandsManager(): WGCommandsManager {
+        val manager = WGCommandsManager()
+        manager.injector = SimpleInjector(WorldGuard.getInstance())
+        manager.register(ProtectionCommands::class.java)
+        manager.register(ToggleCommands::class.java)
+        manager.register(GeneralCommands::class.java)
+        manager.register(DebuggingCommands::class.java)
+        return manager
+    }
+
+    private const val TICKS_PER_SECOND = 20
+}

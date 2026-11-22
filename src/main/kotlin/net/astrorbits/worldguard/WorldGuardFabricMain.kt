@@ -1,5 +1,6 @@
 package net.astrorbits.worldguard
 
+import net.astrorbits.worldguard.bootstrap.WGBootstrap
 import net.astrorbits.worldguard.i18n.LocaleTranslator
 import net.fabricmc.api.ModInitializer
 import net.minecraft.resources.Identifier
@@ -14,6 +15,7 @@ object WorldGuardFabricMain : ModInitializer {
 
     override fun onInitialize() {
         LocaleTranslator.ensureLoaded()
+        WGBootstrap.init()
         LOGGER.info("WorldGuardFabric initialized.")
     }
 }
