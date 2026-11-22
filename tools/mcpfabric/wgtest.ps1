@@ -5,6 +5,7 @@
 #   powershell -NoProfile -File tools/mcpfabric/wgtest.ps1 -T2              # T2 区域生命周期与文件同构
 #   powershell -NoProfile -File tools/mcpfabric/wgtest.ps1 -T1x             # T1 补充用例（别名/词法/配置默认值）
 #   powershell -NoProfile -File tools/mcpfabric/wgtest.ps1 -T2x             # T2 补充用例（redefine/select/teleport/成员/分页/父子/save-load）
+#   powershell -NoProfile -File tools/mcpfabric/wgtest.ps1 -T3              # T3 保护矩阵（build/权限节点/伤害/箱子/爆炸/活塞/FAWE 守卫）
 #   powershell -NoProfile -File tools/mcpfabric/wgtest.ps1 -Role Server -Cmd "/wg version"
 # 约定：Server 桥走 command.run（假控制台），Client 桥走 chat.send（真实玩家身份）。
 # 前置：服务端与客户端都已在运行，客户端玩家已 op 到权限等级 2。
@@ -18,7 +19,8 @@ param(
     [switch]$T1,
     [switch]$T2,
     [switch]$T1x,
-    [switch]$T2x
+    [switch]$T2x,
+    [switch]$T3
 )
 
 $ErrorActionPreference = "Stop"
@@ -156,6 +158,39 @@ function Wait-Chat {
 function Me-Command {
     param([Parameter(Mandatory = $true)][string]$Command)
     WgMe -Command $Command | Out-Null
+}
+
+function New-ChatMarker {
+    return "wgf-marker-" + [guid]::NewGuid().ToString("N").Substring(0, 8)
+}
+
+function Send-ChatMarker {
+    param([Parameter(Mandatory = $true)][string]$Marker)
+    WgCmd -Command "say $Marker" | Out-Null
+    Start-Sleep -Milliseconds 400
+}
+
+function Wait-ChatAfterMarker {
+    param(
+        [Parameter(Mandatory = $true)][string]$Marker,
+        [Parameter(Mandatory = $true)][string]$Pattern,
+        [int]$TimeoutSec = 6
+    )
+    $deadline = (Get-Date).AddSeconds($TimeoutSec)
+    do {
+        $messages = @(Get-Chat -Limit 40)
+        $markerIndex = -1
+        for ($i = 0; $i -lt $messages.Count; $i++) {
+            if ($messages[$i].data.text -match [regex]::Escape($Marker)) { $markerIndex = $i }
+        }
+        if ($markerIndex -ge 0) {
+            for ($j = $markerIndex + 1; $j -lt $messages.Count; $j++) {
+                if ($messages[$j].data.text -match $Pattern) { return $true }
+            }
+        }
+        Start-Sleep -Milliseconds 250
+    } while ((Get-Date) -lt $deadline)
+    return $false
 }
 
 function Suggest {
@@ -469,6 +504,278 @@ function Invoke-T2x {
     Assert (-not ($yaml -match "(?m)^\s+wgtx:")) "T2x.7 清理后 regions.yml 不含 wgtx"
 }
 
+function Get-Block {
+    param([int]$X, [int]$Y, [int]$Z)
+    return (Rpc -Method "world.getBlock" -Params @{ x = $X; y = $Y; z = $Z } -Role "Server").result.id
+}
+
+function Set-Block {
+    param([int]$X, [int]$Y, [int]$Z, [string]$Id)
+    WgCmd -Command ("setblock {0} {1} {2} {3}" -f $X, $Y, $Z, $Id) | Out-Null
+}
+
+function Clear-Box {
+    param([int]$X1, [int]$Y1, [int]$Z1, [int]$X2, [int]$Y2, [int]$Z2)
+    WgCmd -Command ("fill {0} {1} {2} {3} {4} {5} air" -f $X1, $Y1, $Z1, $X2, $Y2, $Z2) | Out-Null
+}
+
+function Wait-Block {
+    param([int]$X, [int]$Y, [int]$Z, [string]$Expected, [int]$TimeoutSec = 6)
+    $deadline = (Get-Date).AddSeconds($TimeoutSec)
+    do {
+        if ((Get-Block -X $X -Y $Y -Z $Z) -eq $Expected) { return $true }
+        Start-Sleep -Milliseconds 250
+    } while ((Get-Date) -lt $deadline)
+    return $false
+}
+
+function Get-BypassState {
+    # 读取聊天里最后一条 bypass 提示；只能在 Set-Bypass 刚执行完时信任。
+    $messages = @(Get-Chat -Limit 20)
+    for ($i = $messages.Count - 1; $i -ge 0; $i--) {
+        $text = $messages[$i].data.text
+        if ($text -match "bypassing region protection") {
+            return (-not ($text -match "no longer"))
+        }
+    }
+    return $null
+}
+function Get-BypassStateAfterToggle {
+    # 发送一次 toggle 并只读取标记之后的新消息，返回切换后的 bypass 状态。
+    $marker = New-ChatMarker
+    Send-ChatMarker -Marker $marker
+    Me-Command "/rg toggle-bypass"
+    Start-Sleep -Milliseconds 900
+    $messages = @(Get-Chat -Limit 20)
+    $index = -1
+    for ($i = 0; $i -lt $messages.Count; $i++) {
+        if ($messages[$i].data.text -match [regex]::Escape($marker)) { $index = $i; break }
+    }
+    if ($index -lt 0) { return $null }
+    for ($i = $index + 1; $i -lt $messages.Count; $i++) {
+        $text = $messages[$i].data.text
+        if ($text -match "bypassing region protection") {
+            return (-not ($text -match "no longer"))
+        }
+    }
+    return $null
+}
+
+function Set-Bypass {
+    param([bool]$Enabled)
+    # 用「切换后读取新消息」的方式闭环校验，最多切换 3 次。
+    for ($attempt = 0; $attempt -lt 3; $attempt++) {
+        $state = Get-BypassStateAfterToggle
+        if ($null -eq $state) {
+            Write-Host "        WARN 无法读取 bypass 状态，重试"
+            continue
+        }
+        if ($state -eq $Enabled) { return }
+    }
+    Write-Host "        WARN 无法把 bypass 置为 $Enabled"
+}
+function Break-BlockInstant {
+    param([int]$X, [int]$Y, [int]$Z)
+    Rpc -Method "interact.breakBlock" -Params @{ x = $X; y = $Y; z = $Z; mode = "instant" } -Role "Client" | Out-Null
+}
+
+function Use-Block {
+    param([int]$X, [int]$Y, [int]$Z, [string]$Face = "up")
+    Rpc -Method "interact.placeBlock" -Params @{ x = $X; y = $Y; z = $Z; face = $Face } -Role "Client" | Out-Null
+}
+
+function Find-EntityUuid {
+    param([string]$Type, [int]$X, [int]$Y, [int]$Z, [int]$Radius = 4)
+    $params = @{
+        center         = @{ x = $X + 0.5; y = $Y; z = $Z + 0.5 }
+        radius         = $Radius
+        types          = @($Type)
+        includePlayers = $false
+    }
+    $response = Rpc -Method "entities.query" -Params $params -Role "Server"
+    $hit = @($response.result.entities) | Select-Object -First 1
+    if ($hit) { return $hit.uuid }
+    return $null
+}
+
+function Reset-Region {
+    param([string]$Id)
+    WgCmd -Command "rg remove -w world $Id" | Out-Null
+    Start-Sleep -Milliseconds 400
+    New-RegionFromSelection -MinX 206 -MinZ 206 -MaxX 212 -MaxZ 212 -Id $Id
+    Start-Sleep -Milliseconds 400
+}
+
+function Invoke-T3 {
+    if (-not (Require-PlayerOnline "T3")) { return }
+
+    Write-Host "== T3 准备：清理场地并重建 wgt3 =="
+    Clear-Box -X1 202 -Y1 64 -Z1 206 -X2 214 -Y2 66 -Z2 212
+    Reset-Region -Id "wgt3"
+    Assert (Wait-Chat -Pattern "NOW PROTECTED" -TailCount 8) "T3.0 区域 wgt3 已重建"
+
+    Write-Host "== T3.1 build flag：非成员拒绝、成员放行 =="
+    Set-Bypass -Enabled $false
+    Assert ((Get-BypassState) -eq $false) "T3.1 bypass 已关闭"
+    Set-Block -X 209 -Y 64 -Z 209 -Id "minecraft:stone"
+    Move-Player -X 208 -Y 64 -Z 209 | Out-Null
+    Break-BlockInstant -X 209 -Y 64 -Z 209
+    Assert (Wait-Block -X 209 -Y 64 -Z 209 -Expected "minecraft:stone" -TimeoutSec 3) "T3.1 非成员无法破坏区域方块"
+    Assert (Wait-Chat -Pattern "can't break that block here" -TailCount 12) "T3.1 收到破坏拒绝提示"
+    Me-Command "/rg addmember wgt3 DevPlayer"
+    Assert (Wait-Chat -Pattern "updated with new members" -TailCount 12) "T3.1 将玩家加入成员"
+    Break-BlockInstant -X 209 -Y 64 -Z 209
+    Assert (Wait-Block -X 209 -Y 64 -Z 209 -Expected "minecraft:air" -TimeoutSec 8) "T3.1 成员可破坏区域方块"
+    Me-Command "/rg removemember wgt3 DevPlayer"
+    Assert (Wait-Chat -Pattern "updated with members removed" -TailCount 12) "T3.1 移除成员"
+
+    Write-Host "== T3.2 建造权限节点（build-permission-nodes） =="
+    # 该开关属于全局 config.yml，世界配置里没有这一段。
+    $globalConfigPath = Join-Path $Root "run-server/config/worldguard/config.yml"
+    $yaml = Get-Content -Raw -Encoding UTF8 $globalConfigPath
+    $patched = $yaml -replace "(?m)(build-permission-nodes:\s*\r?\n\s+enable:\s*)false", '${1}true'
+    [System.IO.File]::WriteAllText($globalConfigPath, $patched, (New-Object System.Text.UTF8Encoding($false)))
+    $reload = WgCmd -Command "wg reload"
+    Assert ((($reload.result.output) -join "`n") -match "WorldGuard configuration reloaded") "T3.2 重载配置生效"
+    # 让命令限流计数衰减，再降权测试，避免被踢出。
+    Start-Sleep -Seconds 12
+    WgCmd -Command "deop DevPlayer" | Out-Null
+    Set-Block -X 300 -Y 64 -Z 300 -Id "minecraft:stone"
+    Move-Player -X 299 -Y 64 -Z 300 | Out-Null
+    Break-BlockInstant -X 300 -Y 64 -Z 300
+    Assert (Wait-Block -X 300 -Y 64 -Z 300 -Expected "minecraft:stone" -TimeoutSec 3) "T3.2 无权限玩家不能破坏方块"
+    WgCmd -Command "op DevPlayer" | Out-Null
+    Start-Sleep -Seconds 1
+    Break-BlockInstant -X 300 -Y 64 -Z 300
+    Assert (Wait-Block -X 300 -Y 64 -Z 300 -Expected "minecraft:air" -TimeoutSec 8) "T3.2 OP 拥有建造权限后可破坏"
+    $restored = $patched -replace "(?m)(build-permission-nodes:\s*\r?\n\s+enable:\s*)true", '${1}false'
+    [System.IO.File]::WriteAllText($globalConfigPath, $restored, (New-Object System.Text.UTF8Encoding($false)))
+    WgCmd -Command "wg reload" | Out-Null
+
+    Write-Host "== T3.3 damage-animals flag =="
+    Set-Bypass -Enabled $false
+    Assert ((Get-BypassState) -eq $false) "T3.3 bypass 已关闭"
+    # 区域内的伤害判定同样以 BUILD 为前提，先把玩家设为成员，才能单独观察 damage-animals 的效果。
+    Me-Command "/rg addmember wgt3 DevPlayer"
+    Assert (Wait-Chat -Pattern "updated with new members" -TailCount 12) "T3.3 先将玩家加入成员"
+    WgCmd -Command "kill @e[type=minecraft:cow]" | Out-Null
+    WgCmd -Command "kill @e[type=minecraft:pig]" | Out-Null
+    Start-Sleep -Milliseconds 300
+    # 牛会被挤下台阶落到 y=61 而离开只有一层的区域，因此垫一块地板并关掉 AI。
+    Set-Block -X 209 -Y 63 -Z 209 -Id "minecraft:stone" | Out-Null
+    WgCmd -Command "summon minecraft:cow 209.5 64 209.5 {NoAI:1b}" | Out-Null
+    Start-Sleep -Milliseconds 800
+    $cow = Find-EntityUuid -Type "minecraft:cow" -X 209 -Y 64 -Z 209
+    Assert ([bool]$cow) "T3.3 生成测试牛"
+    if ($cow) {
+        Move-Player -X 208 -Y 64 -Z 209 | Out-Null
+        Rpc -Method "control.lookAt" -Params @{ x = 209.5; y = 64.8; z = 209.5 } -Role "Client" | Out-Null
+        $before = (Rpc -Method "entities.get" -Params @{ uuid = $cow } -Role "Server").result.health
+        Rpc -Method "interact.attackEntity" -Params @{ uuid = $cow } -Role "Client" | Out-Null
+        Start-Sleep -Milliseconds 900
+        $after = (Rpc -Method "entities.get" -Params @{ uuid = $cow } -Role "Server").result.health
+        Assert ($after -lt $before) "T3.3 默认允许伤害动物（$before -> $after）"
+        $marker = New-ChatMarker
+        Send-ChatMarker -Marker $marker
+        Me-Command "/rg flag wgt3 damage-animals deny"
+        Assert (Wait-ChatAfterMarker -Marker $marker -Pattern "damage-animals set on 'wgt3'") "T3.3 设置 damage-animals deny"
+        $infoMarker = New-ChatMarker
+        Send-ChatMarker -Marker $infoMarker
+        Me-Command "/rg info wgt3"
+        Assert (Wait-ChatAfterMarker -Marker $infoMarker -Pattern "damage-animals: DENY") "T3.3 区域信息确认 damage-animals 为 DENY"
+        $before2 = (Rpc -Method "entities.get" -Params @{ uuid = $cow } -Role "Server").result.health
+        $attackMarker = New-ChatMarker
+        Send-ChatMarker -Marker $attackMarker
+        Rpc -Method "interact.attackEntity" -Params @{ uuid = $cow } -Role "Client" | Out-Null
+        Assert (Wait-ChatAfterMarker -Marker $attackMarker -Pattern "can't harm that here") "T3.3 攻击收到 damage-animals 拒绝提示"
+        Start-Sleep -Milliseconds 600
+        $after2 = (Rpc -Method "entities.get" -Params @{ uuid = $cow } -Role "Server").result.health
+        Assert ($after2 -eq $before2) "T3.3 deny 后伤害被拦截（$before2 -> $after2）"
+        Me-Command "/rg flag wgt3 damage-animals"
+        Start-Sleep -Milliseconds 400
+        Rpc -Method "entities.remove" -Params @{ uuid = $cow } -Role "Server" | Out-Null
+    }
+    Me-Command "/rg removemember wgt3 DevPlayer"
+    Assert (Wait-Chat -Pattern "updated with members removed" -TailCount 12) "T3.3 移除成员"
+    Move-Player -X 208 -Y 64 -Z 209 | Out-Null
+
+    Write-Host "== T3.4 use/interact：箱子访问 =="
+    # 打开容器同样要求 BUILD，先加成员，再单独观察 chest-access 的效果。
+    Me-Command "/rg addmember wgt3 DevPlayer"
+    Assert (Wait-Chat -Pattern "updated with new members" -TailCount 12) "T3.4 先将玩家加入成员"
+    Me-Command "/rg flag wgt3 chest-access deny"
+    Assert (Wait-Chat -Pattern "chest-access set on 'wgt3' to 'DENY'" -TailCount 12) "T3.4 设置 chest-access deny"
+    Set-Block -X 209 -Y 64 -Z 209 -Id "minecraft:chest"
+    Move-Player -X 208 -Y 64 -Z 209 | Out-Null
+    Rpc -Method "control.lookAt" -Params @{ x = 209.5; y = 64.5; z = 209.5 } -Role "Client" | Out-Null
+    Start-Sleep -Milliseconds 500
+    $chestMarker = New-ChatMarker
+    Send-ChatMarker -Marker $chestMarker
+    Use-Block -X 209 -Y 64 -Z 209 -Face "up"
+    Assert (Wait-ChatAfterMarker -Marker $chestMarker -Pattern "can't open that") "T3.4 chest-access deny 时拒绝打开箱子"
+    Me-Command "/rg flag wgt3 chest-access allow"
+    Assert (Wait-Chat -Pattern "chest-access set on 'wgt3' to 'ALLOW'" -TailCount 12) "T3.4 设置 chest-access allow"
+    Use-Block -X 209 -Y 64 -Z 209 -Face "up"
+    Start-Sleep -Milliseconds 900
+    $container = (Rpc -Method "container.state" -Params @{} -Role "Client").result
+    Assert ($container.open -eq $true) "T3.4 allow 后可打开箱子界面"
+    Rpc -Method "container.close" -Params @{} -Role "Client" | Out-Null
+    Me-Command "/rg flag wgt3 chest-access"
+    Start-Sleep -Milliseconds 300
+    Me-Command "/rg removemember wgt3 DevPlayer"
+    Assert (Wait-Chat -Pattern "updated with members removed" -TailCount 12) "T3.4 移除成员"
+
+    Write-Host "== T3.5 爆炸按 tnt 标记 =="
+    Clear-Box -X1 206 -Y1 64 -Z1 206 -X2 212 -Y2 66 -Z2 212
+    Set-Block -X 209 -Y 64 -Z 209 -Id "minecraft:stone"
+    WgCmd -Command "summon minecraft:tnt 209.5 65 209.5 {fuse:20}" | Out-Null
+    Start-Sleep -Seconds 6
+    Assert ((Get-Block -X 209 -Y 64 -Z 209) -eq "minecraft:stone") "T3.5 默认拦截 TNT 爆炸"
+    Me-Command "/rg flag wgt3 tnt allow"
+    Assert (Wait-Chat -Pattern "tnt set on 'wgt3' to 'ALLOW'" -TailCount 6) "T3.5 设置 tnt allow"
+    Set-Block -X 209 -Y 64 -Z 209 -Id "minecraft:stone"
+    WgCmd -Command "summon minecraft:tnt 209.5 65 209.5 {fuse:20}" | Out-Null
+    Assert (Wait-Block -X 209 -Y 64 -Z 209 -Expected "minecraft:air" -TimeoutSec 10) "T3.5 tnt allow 后爆炸破坏方块"
+    Me-Command "/rg flag wgt3 tnt"
+    Start-Sleep -Milliseconds 400
+
+    Write-Host "== T3.6 活塞 =="
+    Clear-Box -X1 202 -Y1 64 -Z1 208 -X2 206 -Y2 65 -Z2 210
+    Set-Block -X 204 -Y 64 -Z 209 -Id "minecraft:piston[facing=east]"
+    Set-Block -X 205 -Y 64 -Z 209 -Id "minecraft:stone"
+    Me-Command "/rg flag wgt3 pistons deny"
+    Assert (Wait-Chat -Pattern "pistons set on 'wgt3'" -TailCount 6) "T3.6 设置 pistons deny"
+    Set-Block -X 203 -Y 64 -Z 209 -Id "minecraft:redstone_block"
+    Start-Sleep -Seconds 2
+    Assert ((Get-Block -X 206 -Y 64 -Z 209) -eq "minecraft:air") "T3.6 pistons deny 阻止把方块推入区域"
+    Assert ((Get-Block -X 205 -Y 64 -Z 209) -eq "minecraft:stone") "T3.6 被推方块停在原处"
+    Set-Block -X 203 -Y 64 -Z 209 -Id "minecraft:air"
+    Me-Command "/rg flag wgt3 pistons"
+    Start-Sleep -Milliseconds 400
+
+    Write-Host "== T3.8 FAWE 区域守卫 =="
+    Set-Bypass -Enabled $true
+    Clear-Box -X1 206 -Y1 64 -Z1 206 -X2 212 -Y2 64 -Z2 212
+    Move-Player -X 208 -Y 64 -Z 209 | Out-Null
+    Set-Corner -Number 1 -X 206 -Z 206
+    Set-Corner -Number 2 -X 212 -Z 212
+    Me-Command "//set stone"
+    Assert (Wait-Block -X 209 -Y 64 -Z 209 -Expected "minecraft:stone" -TimeoutSec 10) "T3.8 bypass 打开时 //set 生效"
+    Set-Bypass -Enabled $false
+    Clear-Box -X1 206 -Y1 64 -Z1 206 -X2 212 -Y2 64 -Z2 212
+    Me-Command "//set stone"
+    Start-Sleep -Seconds 4
+    Assert ((Get-Block -X 209 -Y 64 -Z 209) -eq "minecraft:air") "T3.8 bypass 关闭时 //set 被守卫拦截"
+    Me-Command "//copy"
+    Assert (Wait-Chat -Pattern "已影响" -TailCount 8) "T3.8 //copy 不受守卫影响"
+    Set-Bypass -Enabled $true
+
+    Write-Host "== T3 清理 =="
+    Clear-Box -X1 202 -Y1 64 -Z1 206 -X2 214 -Y2 66 -Z2 212
+    WgCmd -Command "rg remove -w world wgt3" | Out-Null
+    Start-Sleep -Milliseconds 500
+}
+
 function Report-Result {
     param([string]$Stage)
     if ($script:Failures.Count -gt 0) {
@@ -505,6 +812,12 @@ if ($T1x) {
 if ($T2x) {
     Invoke-T2x
     Report-Result "T2x"
+    exit 0
+}
+
+if ($T3) {
+    Invoke-T3
+    Report-Result "T3"
     exit 0
 }
 

@@ -1,0 +1,608 @@
+package com.sk89q.worldguard.fabric.listener;
+
+import com.sk89q.worldedit.util.Location;
+import com.sk89q.worldedit.world.World;
+import com.sk89q.worldedit.world.block.BlockType;
+import com.sk89q.worldguard.LocalPlayer;
+import com.sk89q.worldguard.WorldGuard;
+import com.sk89q.worldguard.fabric.FabricConfigurationManager;
+import com.sk89q.worldguard.fabric.FabricPlayer;
+import com.sk89q.worldguard.fabric.FabricWorldConfiguration;
+import com.sk89q.worldguard.fabric.FabricWorldGuardPlatform;
+import com.sk89q.worldguard.fabric.cause.Cause;
+import com.sk89q.worldguard.fabric.event.DelegateEvent;
+import com.sk89q.worldguard.fabric.event.EventResult;
+import com.sk89q.worldguard.fabric.event.WGEventBus;
+import com.sk89q.worldguard.fabric.event.block.BreakBlockEvent;
+import com.sk89q.worldguard.fabric.event.block.PlaceBlockEvent;
+import com.sk89q.worldguard.fabric.event.block.UseBlockEvent;
+import com.sk89q.worldguard.fabric.event.entity.DamageEntityEvent;
+import com.sk89q.worldguard.fabric.event.entity.DestroyEntityEvent;
+import com.sk89q.worldguard.fabric.event.entity.SpawnEntityEvent;
+import com.sk89q.worldguard.fabric.event.entity.UseEntityEvent;
+import com.sk89q.worldguard.fabric.internal.FabricMetadata;
+import com.sk89q.worldguard.fabric.util.BlockRef;
+import com.sk89q.worldguard.fabric.util.FabricBlockKinds;
+import com.sk89q.worldguard.fabric.util.FabricEntityKinds;
+import com.sk89q.worldguard.fabric.util.FabricWorlds;
+import com.sk89q.worldguard.config.WorldConfiguration;
+import com.sk89q.worldguard.domains.Association;
+import com.sk89q.worldguard.protection.association.Associables;
+import com.sk89q.worldguard.protection.association.DelayedRegionOverlapAssociation;
+import com.sk89q.worldguard.protection.association.RegionAssociable;
+import com.sk89q.worldguard.protection.flags.Flags;
+import com.sk89q.worldguard.protection.flags.StateFlag;
+import com.sk89q.worldguard.protection.flags.StateFlag.State;
+import com.sk89q.worldguard.protection.regions.RegionQuery;
+import net.minecraft.server.level.ServerPlayer;
+import net.minecraft.world.entity.Entity;
+import net.minecraft.world.entity.EntityType;
+
+import javax.annotation.Nullable;
+import java.util.ArrayList;
+import java.util.Arrays;
+import java.util.List;
+
+/**
+ * 区域保护规则的主监听器。
+ *
+ * <p>本类对应上游的 {@code RegionProtectionListener}，负责把「谁在什么地方
+ * 做什么」翻译成区域 flag 查询。与上游的差异：Bukkit 事件换成模块内的抽象
+ * 事件，判断用的方块／实体类型换成 WorldEdit 与原版类型，实体分类的判断集中
+ * 在 {@link FabricEntityKinds}、方块分类集中在 {@link FabricBlockKinds}。</p>
+ *
+ * <p>本监听器只注册到 {@link WGEventBus}，由平台层在初始化时调用
+ * {@link #register()} 完成挂接。事件来源分两类：破坏、使用方块、实体伤害由
+ * Fabric 回调构造；放置、生成、移除与实体交互由 {@code ProtectionQuery} 构造，
+ * 前者（放置）另有 Mixin 兜住原版流程。</p>
+ */
+public class RegionProtectionListener {
+
+    private static final String DENY_MESSAGE_KEY = "worldguard.region.lastMessage";
+    private static final int LAST_MESSAGE_DELAY = 500;
+
+    /**
+     * 把本监听器挂到事件总线上。
+     */
+    public void register() {
+        WGEventBus.register(PlaceBlockEvent.class, this::onPlaceBlock);
+        WGEventBus.register(BreakBlockEvent.class, this::onBreakBlock);
+        WGEventBus.register(UseBlockEvent.class, this::onUseBlock);
+        WGEventBus.register(SpawnEntityEvent.class, this::onSpawnEntity);
+        WGEventBus.register(DestroyEntityEvent.class, this::onDestroyEntity);
+        WGEventBus.register(UseEntityEvent.class, this::onUseEntity);
+        WGEventBus.register(DamageEntityEvent.class, this::onDamageEntity);
+    }
+
+    /**
+     * 方块被放置：检查 {@code BUILD}、{@code BLOCK_PLACE}、点火相关 flag。
+     *
+     * @param event 事件
+     */
+    public void onPlaceBlock(PlaceBlockEvent event) {
+        if (event.getResult() == EventResult.ALLOW) {
+            return;
+        }
+        if (!isRegionSupportEnabled(event.getWorld()) || isWhitelisted(event.getCause(), false)) {
+            return;
+        }
+
+        BlockType type = event.getEffectiveType();
+        RegionQuery query = createQuery();
+        RegionAssociable associable = createRegionAssociable(event.getCause());
+
+        if (event.getCause().getRootCause() instanceof BlockRef
+                && FabricBlockKinds.isLiquid(type)
+                && !getWorldConfig(event.getWorld()).checkLiquidFlow) {
+            return;
+        }
+
+        event.filter(target -> {
+            boolean canPlace;
+            String what;
+
+            if (FabricBlockKinds.isFire(type)) {
+                BlockRef source = event.getCause().getFirstBlock();
+                boolean fire = source != null && FabricBlockKinds.isFire(source.getType());
+                boolean lava = source != null && FabricBlockKinds.isLava(source.getType());
+                List<StateFlag> flags = new ArrayList<>();
+                flags.add(Flags.BLOCK_PLACE);
+                flags.add(Flags.LIGHTER);
+                if (fire) {
+                    flags.add(Flags.FIRE_SPREAD);
+                }
+                if (lava) {
+                    flags.add(Flags.LAVA_FIRE);
+                }
+                canPlace = query.testBuild(target, associable,
+                        combine(event, flags.toArray(new StateFlag[0])));
+                what = "place fire";
+            } else {
+                canPlace = query.testBuild(target, associable, combine(event, Flags.BLOCK_PLACE));
+                what = "place that block";
+            }
+
+            if (!canPlace) {
+                tellErrorMessage(event, event.getCause(), target, what);
+                return false;
+            }
+            return true;
+        });
+    }
+
+    /**
+     * 方块被破坏：检查 {@code BUILD}、{@code BLOCK_BREAK}，TNT 造成的破坏额外
+     * 检查 {@code TNT} flag。
+     *
+     * @param event 事件
+     */
+    public void onBreakBlock(BreakBlockEvent event) {
+        if (event.getResult() == EventResult.ALLOW) {
+            return;
+        }
+        if (!isRegionSupportEnabled(event.getWorld()) || isWhitelisted(event.getCause(), false)) {
+            return;
+        }
+
+        RegionQuery query = createQuery();
+        RegionAssociable associable = createRegionAssociable(event.getCause());
+        boolean explosive = event.getCause().find(
+                com.sk89q.worldedit.world.entity.EntityTypes.TNT,
+                com.sk89q.worldedit.world.entity.EntityTypes.TNT_MINECART) != null;
+
+        event.filter(target -> {
+            boolean canBreak;
+            String what;
+            if (explosive) {
+                canBreak = query.testBuild(target, associable, combine(event, Flags.BLOCK_BREAK, Flags.TNT));
+                what = "use dynamite";
+            } else {
+                canBreak = query.testBuild(target, associable, combine(event, Flags.BLOCK_BREAK));
+                what = "break that block";
+            }
+            if (!canBreak) {
+                tellErrorMessage(event, event.getCause(), target, what);
+                return false;
+            }
+            return true;
+        });
+    }
+
+    /**
+     * 方块被使用：按方块用途选择 {@code BUILD}、{@code CHEST_ACCESS}、
+     * {@code USE_ANVIL}、{@code SLEEP}、{@code INTERACT} 等 flag。
+     *
+     * @param event 事件
+     */
+    public void onUseBlock(UseBlockEvent event) {
+        if (event.getResult() == EventResult.ALLOW) {
+            return;
+        }
+        if (!isRegionSupportEnabled(event.getWorld()) || isWhitelisted(event.getCause(), false)) {
+            return;
+        }
+
+        RegionQuery query = createQuery();
+        RegionAssociable associable = createRegionAssociable(event.getCause());
+
+        event.filter(target -> {
+            BlockType type = blockTypeAt(event, target);
+            boolean canUse;
+            String what;
+
+            if (type == null) {
+                canUse = query.testBuild(target, associable, combine(event));
+                what = "use that";
+            } else if (FabricBlockKinds.isConsideredBuildingIfUsed(type)) {
+                canUse = query.testBuild(target, associable, combine(event));
+                what = "use that";
+            } else if (FabricBlockKinds.isInventoryBlock(type)) {
+                canUse = query.testBuild(target, associable, combine(event, Flags.CHEST_ACCESS));
+                what = "open that";
+            } else if (FabricBlockKinds.isAnvil(type)) {
+                canUse = query.testBuild(target, associable, combine(event, Flags.USE_ANVIL));
+                what = "use that";
+            } else if (FabricBlockKinds.isBed(type)) {
+                canUse = query.testBuild(target, associable, combine(event, Flags.INTERACT, Flags.SLEEP));
+                what = "sleep";
+            } else if ("minecraft:respawn_anchor".equals(type.id())) {
+                canUse = query.testBuild(target, associable, combine(event, Flags.INTERACT, Flags.RESPAWN_ANCHORS));
+                what = "use anchors";
+            } else if ("minecraft:tnt".equals(type.id())) {
+                canUse = query.testBuild(target, associable, combine(event, Flags.INTERACT, Flags.TNT));
+                what = "use explosives";
+            } else if (FabricBlockKinds.isUseFlagApplicable(type)) {
+                canUse = query.testBuild(target, associable, combine(event, Flags.INTERACT, Flags.USE));
+                what = "use that";
+            } else {
+                canUse = query.testBuild(target, associable, combine(event, Flags.INTERACT));
+                what = "use that";
+            }
+
+            if (!canUse) {
+                tellErrorMessage(event, event.getCause(), target, what);
+                return false;
+            }
+            return true;
+        });
+    }
+
+    /**
+     * 实体生成：载具、掉落物、经验球、药水云分别检查对应的 flag。
+     *
+     * @param event 事件
+     */
+    public void onSpawnEntity(SpawnEntityEvent event) {
+        if (event.getResult() == EventResult.ALLOW) {
+            return;
+        }
+        if (!isRegionSupportEnabled(event.getWorld()) || isWhitelisted(event.getCause(), false)) {
+            return;
+        }
+
+        RegionQuery query = createQuery();
+        RegionAssociable associable = createRegionAssociable(event.getCause());
+        Location target = event.getTarget();
+        com.sk89q.worldedit.world.entity.EntityType type = event.getEffectiveType();
+
+        boolean canSpawn;
+        String what;
+        if (FabricEntityKinds.isVehicle(type)) {
+            canSpawn = query.testBuild(target, associable, combine(event, Flags.PLACE_VEHICLE));
+            what = "place vehicles";
+        } else if ("minecraft:item".equals(type.id())) {
+            canSpawn = query.testBuild(target, associable, combine(event, Flags.ITEM_DROP));
+            what = "drop items";
+        } else if ("minecraft:experience_orb".equals(type.id())) {
+            canSpawn = query.testBuild(target, associable, combine(event, Flags.EXP_DROPS));
+            what = "drop XP";
+        } else if ("minecraft:area_effect_cloud".equals(type.id())) {
+            canSpawn = query.testBuild(target, associable, combine(event, Flags.POTION_SPLASH));
+            what = "use lingering potions";
+        } else {
+            canSpawn = query.testBuild(target, associable, combine(event));
+            what = "place things";
+        }
+
+        if (!canSpawn) {
+            tellErrorMessage(event, event.getCause(), target, what);
+            event.setCancelled(true);
+        }
+    }
+
+    /**
+     * 实体被移除：载具与掉落物按对应 flag 判定。
+     *
+     * @param event 事件
+     */
+    public void onDestroyEntity(DestroyEntityEvent event) {
+        if (event.getResult() == EventResult.ALLOW) {
+            return;
+        }
+        if (!isRegionSupportEnabled(event.getWorld()) || isWhitelisted(event.getCause(), false)) {
+            return;
+        }
+
+        Entity entity = event.getEntity();
+        RegionQuery query = createQuery();
+        RegionAssociable associable = createRegionAssociable(event.getCause());
+        Location target = event.getTarget();
+        String typeId = entity.getType().getDescriptionId();
+
+        boolean canDestroy;
+        String what;
+        if (FabricEntityKinds.isVehicle(entityTypeOf(entity))) {
+            canDestroy = query.testBuild(target, associable, combine(event, Flags.DESTROY_VEHICLE));
+            what = "break vehicles";
+        } else if (typeId.endsWith("item") || typeId.endsWith("experience_orb")) {
+            canDestroy = query.testBuild(target, associable, combine(event, Flags.ITEM_PICKUP));
+            what = "pick up items";
+        } else {
+            canDestroy = query.testBuild(target, associable, combine(event));
+            what = "break things";
+        }
+
+        if (!canDestroy) {
+            tellErrorMessage(event, event.getCause(), target, what);
+            event.setCancelled(true);
+        }
+    }
+
+    /**
+     * 实体被使用：敌对／环境生物只看事件自带的 flag，装饰物按搭建行为判定，
+     * 其余按 {@code INTERACT} 判定。
+     *
+     * @param event 事件
+     */
+    public void onUseEntity(UseEntityEvent event) {
+        if (event.getResult() == EventResult.ALLOW) {
+            return;
+        }
+        if (!isRegionSupportEnabled(event.getWorld()) || isWhitelisted(event.getCause(), false)) {
+            return;
+        }
+
+        Entity entity = event.getEntity();
+        Location target = event.getTarget();
+        RegionQuery query = createQuery();
+        RegionAssociable associable = createRegionAssociable(event.getCause());
+
+        boolean canUse;
+        String what;
+        if (FabricEntityKinds.isHostile(entity) || FabricEntityKinds.isAmbient(entity) || entity instanceof ServerPlayer) {
+            canUse = event.getRelevantFlags().isEmpty()
+                    || query.queryState(target, associable, combine(event)) != State.DENY;
+            what = "use that";
+        } else if (FabricEntityKinds.isConsideredBuildingIfUsed(entity)) {
+            canUse = query.testBuild(target, associable, combine(event));
+            what = "change that";
+        } else {
+            canUse = query.testBuild(target, associable, combine(event, Flags.INTERACT));
+            what = "use that";
+        }
+
+        if (!canUse) {
+            tellErrorMessage(event, event.getCause(), target, what);
+            event.setCancelled(true);
+        }
+    }
+
+    /**
+     * 实体受伤：按目标与来源分成五条判定路径。
+     *
+     * <ol>
+     *   <li>玩家互打：攻击者与目标所在位置都要通过 {@code BUILD}，且两处
+     *       {@code PVP} 都不能是 DENY；</li>
+     *   <li>敌对或环境生物：只看事件自带的 flag；</li>
+     *   <li>玩家被非玩家伤害：只看事件自带的 flag；</li>
+     *   <li>非敌对生物（动物等）：{@code BUILD} 加 {@code DAMAGE_ANIMALS}；</li>
+     *   <li>其余实体：{@code BUILD} 加 {@code INTERACT}。</li>
+     * </ol>
+     *
+     * @param event 事件
+     */
+    public void onDamageEntity(DamageEntityEvent event) {
+        if (event.getResult() == EventResult.ALLOW) {
+            return;
+        }
+        if (!isRegionSupportEnabled(event.getWorld())) {
+            return;
+        }
+
+        Entity target = event.getEntity();
+        ServerPlayer attacker = event.getCause().getFirstPlayer();
+        boolean pvp = target instanceof ServerPlayer && attacker != null && attacker != target;
+        if (isWhitelisted(event.getCause(), pvp)) {
+            return;
+        }
+
+        RegionQuery query = createQuery();
+        RegionAssociable associable = createRegionAssociable(event.getCause());
+        Location location = event.getTarget();
+
+        boolean canDamage;
+        String what;
+        if (pvp) {
+            LocalPlayer localAttacker = FabricPlayer.wrap(attacker);
+            canDamage = query.testBuild(location, associable, combine(event, Flags.PVP))
+                    && query.queryState(location, localAttacker, combine(event, Flags.PVP)) != State.DENY
+                    && query.queryState(toLocation(attacker), localAttacker, combine(event, Flags.PVP)) != State.DENY;
+            what = "PvP";
+        } else if (FabricEntityKinds.isHostile(target) || FabricEntityKinds.isAmbient(target)) {
+            canDamage = event.getRelevantFlags().isEmpty()
+                    || query.queryState(location, associable, combine(event)) != State.DENY;
+            what = "hit that";
+        } else if (target instanceof ServerPlayer) {
+            canDamage = event.getRelevantFlags().isEmpty()
+                    || query.queryState(location, associable, combine(event)) != State.DENY;
+            what = "damage that";
+        } else if (FabricEntityKinds.isNonHostile(target)) {
+            canDamage = query.testBuild(location, associable, combine(event, Flags.DAMAGE_ANIMALS));
+            what = "harm that";
+        } else {
+            canDamage = query.testBuild(location, associable, combine(event, Flags.INTERACT));
+            what = "hit that";
+        }
+
+        if (!canDamage) {
+            tellErrorMessage(event, event.getCause(), location, what);
+            event.setCancelled(true);
+        }
+    }
+
+    /**
+     * 取得全局配置管理器。
+     *
+     * @return 配置管理器
+     */
+    private static FabricConfigurationManager getConfig() {
+        return FabricWorldGuardPlatform.instance().getConfigurationManager();
+    }
+
+    /**
+     * 取得某个世界的配置。
+     *
+     * @param world 世界
+     * @return 世界配置
+     */
+    private static FabricWorldConfiguration getWorldConfig(World world) {
+        return getConfig().get(world);
+    }
+
+    /**
+     * 判断世界是否启用了区域支持。
+     *
+     * @param world 世界
+     * @return 是否启用
+     */
+    private static boolean isRegionSupportEnabled(World world) {
+        return getWorldConfig(world).useRegions;
+    }
+
+    /**
+     * 创建区域查询。
+     *
+     * @return 查询对象
+     */
+    private static RegionQuery createQuery() {
+        return FabricWorldGuardPlatform.instance().getRegionContainer().createQuery();
+    }
+
+    /**
+     * 根据原因链创建区域关联者。
+     *
+     * <p>根因是玩家时直接用它查询权限；根因是其它实体或方块时用「延迟区域重叠
+     * 关联」，即在实际查询时按该位置所在区域决定成员身份。</p>
+     *
+     * @param cause 原因链
+     * @return 区域关联者
+     */
+    private RegionAssociable createRegionAssociable(Cause cause) {
+        if (!cause.isKnown()) {
+            return Associables.constant(Association.NON_MEMBER);
+        }
+
+        Object rootCause = cause.getRootCause();
+        if (rootCause instanceof ServerPlayer player) {
+            return FabricPlayer.wrap(player);
+        } else if (rootCause instanceof Entity entity) {
+            RegionQuery query = createQuery();
+            WorldConfiguration config = getWorldConfig(FabricWorlds.of(entity));
+            return new DelayedRegionOverlapAssociation(query, toLocation(entity),
+                    config.useMaxPriorityAssociation);
+        } else if (rootCause instanceof BlockRef block) {
+            RegionQuery query = createQuery();
+            return new DelayedRegionOverlapAssociation(query, block.getLocation(),
+                    getWorldConfig(block.getWorld()).useMaxPriorityAssociation);
+        } else {
+            return Associables.constant(Association.NON_MEMBER);
+        }
+    }
+
+    /**
+     * 判断原因是否应被忽略（绕过硬性保护）。
+     *
+     * @param cause 原因链
+     * @param pvp   是否为玩家对战
+     * @return 是否忽略
+     */
+    private static boolean isWhitelisted(Cause cause, boolean pvp) {
+        if (!(cause.getRootCause() instanceof ServerPlayer player)) {
+            return false;
+        }
+        LocalPlayer localPlayer = FabricPlayer.wrap(player);
+        // 绕过权限对 PvP 不生效：上游刻意保留这一行为，避免「有 bypass 就能在
+        // 别人领地打人」的误解。
+        return !pvp && WorldGuard.getInstance().getPlatform().getSessionManager()
+                .hasBypass(localPlayer, localPlayer.getWorld());
+    }
+
+    /**
+     * 向事件根因玩家发送拒绝消息。
+     *
+     * <p>只在根因是玩家、事件不是静默、原因不是间接时发送，并按 500 毫秒节流，
+     * 避免一次批量事件刷屏。</p>
+     *
+     * @param event    事件
+     * @param cause    原因链
+     * @param location 触发位置
+     * @param what     被拒绝的动作描述
+     */
+    @SuppressWarnings("deprecation")
+    private void tellErrorMessage(DelegateEvent event, Cause cause, Location location, String what) {
+        if (event.isSilent() || cause.isIndirect()) {
+            return;
+        }
+        if (!(cause.getRootCause() instanceof ServerPlayer player)) {
+            return;
+        }
+
+        long now = System.currentTimeMillis();
+        Long lastTime = FabricMetadata.getIfPresent(player, DENY_MESSAGE_KEY, Long.class);
+        if (lastTime != null && now - lastTime < LAST_MESSAGE_DELAY) {
+            return;
+        }
+
+        LocalPlayer localPlayer = FabricPlayer.wrap(player);
+        String message = createQuery().queryValue(location, localPlayer, Flags.DENY_MESSAGE);
+        formatAndSendDenyMessage(what, localPlayer, message);
+        FabricMetadata.put(player, DENY_MESSAGE_KEY, now);
+    }
+
+    /**
+     * 替换宏与颜色代码后把拒绝消息发给玩家。
+     *
+     * @param what        被拒绝的动作描述
+     * @param localPlayer 目标玩家
+     * @param message     原始消息
+     */
+    private static void formatAndSendDenyMessage(String what, LocalPlayer localPlayer, @Nullable String message) {
+        if (message == null || message.isEmpty()) {
+            return;
+        }
+        String formatted = WorldGuard.getInstance().getPlatform().getMatcher().replaceMacros(localPlayer, message);
+        formatted = com.sk89q.worldguard.commands.CommandUtils.replaceColorMacros(formatted);
+        localPlayer.printRaw(formatted.replace("%what%", what));
+    }
+
+    /**
+     * 把事件的相关 flag 追加到给定 flag 数组末尾。
+     *
+     * @param event 事件
+     * @param flags 基础 flag
+     * @return 合并后的数组
+     */
+    private static StateFlag[] combine(DelegateEvent event, StateFlag... flags) {
+        List<StateFlag> extra = event.getRelevantFlags();
+        StateFlag[] combined = Arrays.copyOf(flags, flags.length + extra.size());
+        for (int i = 0; i < extra.size(); i++) {
+            combined[flags.length + i] = extra.get(i);
+        }
+        return combined;
+    }
+
+    /**
+     * 取得事件目标位置处的方块类型。
+     *
+     * <p>批量事件里不同位置的方块类型可能不同，因此先按坐标匹配；匹配不到时回退
+     * 到列表里的第一个方块，列表为空则返回 {@code null}。</p>
+     *
+     * @param event  事件
+     * @param target 目标位置
+     * @return 方块类型，列表为空时返回 {@code null}
+     */
+    @Nullable
+    private static BlockType blockTypeAt(UseBlockEvent event, Location target) {
+        for (BlockRef block : event.getBlocks()) {
+            if (block.getPosition().x() == target.getBlockX()
+                    && block.getPosition().y() == target.getBlockY()
+                    && block.getPosition().z() == target.getBlockZ()) {
+                return block.getType();
+            }
+        }
+        return event.getBlocks().isEmpty() ? null : event.getBlocks().get(0).getType();
+    }
+
+    /**
+     * 把实体位置转换成 WorldEdit 位置。
+     *
+     * @param entity 实体
+     * @return 位置
+     */
+    private static Location toLocation(Entity entity) {
+        return new Location(FabricWorlds.of(entity), entity.getX(), entity.getY(), entity.getZ());
+    }
+
+    /**
+     * 取得实体的 WorldEdit 实体类型。
+     *
+     * @param entity 实体
+     * @return 实体类型
+     */
+    @Nullable
+    private static com.sk89q.worldedit.world.entity.EntityType entityTypeOf(Entity entity) {
+        return com.sk89q.worldedit.world.entity.EntityType.REGISTRY.get(
+                net.minecraft.core.registries.BuiltInRegistries.ENTITY_TYPE.getKey(entity.getType()).toString());
+    }
+
+}

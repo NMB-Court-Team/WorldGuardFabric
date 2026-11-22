@@ -262,8 +262,29 @@ public class FabricWorldGuardPlatform implements WorldGuardPlatform {
     }
 
     @Override
-    public RegionContainer getRegionContainer() {
+    public FabricRegionContainer getRegionContainer() {
         return regionContainer;
+    }
+
+    /**
+     * 取得当前的 Fabric 平台实例。
+     *
+     * <p>只在 {@code WorldGuard.setup()} 成功之后调用，否则会得到别的平台实现
+     * 或抛出类型转换异常。</p>
+     *
+     * @return 平台实例
+     */
+    public static FabricWorldGuardPlatform instance() {
+        return (FabricWorldGuardPlatform) WorldGuard.getInstance().getPlatform();
+    }
+
+    /**
+     * 取得配置管理器。
+     *
+     * @return 配置管理器
+     */
+    public FabricConfigurationManager getConfigurationManager() {
+        return configurationManager;
     }
 
     @Override

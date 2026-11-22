@@ -4,6 +4,9 @@
     "package": "net.astrorbits.worldguard.mixin",
     "compatibilityLevel": "JAVA_25",
     "mixins": [
+        "BlockItemMixin",
+        "PistonBaseBlockMixin",
+        "ServerExplosionMixin"
     ],
     "injectors": {
         "defaultRequire": 1

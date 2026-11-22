@@ -7,10 +7,13 @@ import com.sk89q.worldguard.commands.GeneralCommands
 import com.sk89q.worldguard.commands.ProtectionCommands
 import com.sk89q.worldguard.commands.ToggleCommands
 import com.sk89q.worldguard.fabric.FabricWorldGuardPlatform
+import com.sk89q.worldguard.fabric.listener.BuildPermissionListener
+import com.sk89q.worldguard.fabric.listener.RegionProtectionListener
 import net.astrorbits.worldguard.WorldGuardFabricMain
 import net.astrorbits.worldguard.command.WGCommandRoots
 import net.astrorbits.worldguard.command.WGCommandsManager
 import net.astrorbits.worldguard.command.WGDebugSuggestCommand
+import net.astrorbits.worldguard.event.FabricEventRegistrar
 import net.fabricmc.fabric.api.command.v2.CommandRegistrationCallback
 import net.fabricmc.fabric.api.event.lifecycle.v1.ServerLifecycleEvents
 import net.fabricmc.fabric.api.event.lifecycle.v1.ServerTickEvents
@@ -57,6 +60,8 @@ object WGBootstrap {
         val manager = createCommandsManager()
         commands = manager
 
+        FabricEventRegistrar.register()
+
         CommandRegistrationCallback.EVENT.register { dispatcher, _, _ ->
             WGCommandRoots.register(dispatcher, manager)
             WGDebugSuggestCommand.register(dispatcher)
@@ -90,6 +95,9 @@ object WGBootstrap {
                 try {
                     // setup() 内部会通过 platform.load() 完成配置/区域/会话的装配。
                     WorldGuard.getInstance().setup()
+                    // 监听器依赖平台已装配完成，因此只能在 setup() 之后注册。
+                    BuildPermissionListener().register()
+                    RegionProtectionListener().register()
                     started = true
                     WorldGuardFabricMain.LOGGER.info("WorldGuard enabled.")
                 } catch (e: Throwable) {
