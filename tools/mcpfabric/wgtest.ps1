@@ -6,6 +6,8 @@
 #   powershell -NoProfile -File tools/mcpfabric/wgtest.ps1 -T1x             # T1 补充用例（别名/词法/配置默认值）
 #   powershell -NoProfile -File tools/mcpfabric/wgtest.ps1 -T2x             # T2 补充用例（redefine/select/teleport/成员/分页/父子/save-load）
 #   powershell -NoProfile -File tools/mcpfabric/wgtest.ps1 -T3              # T3 保护矩阵（build/权限节点/伤害/箱子/爆炸/活塞/FAWE 守卫）
+#   powershell -NoProfile -File tools/mcpfabric/wgtest.ps1 -T3w             # T3 世界规则（火焰/液体/天气/落叶/草）
+#   powershell -NoProfile -File tools/mcpfabric/wgtest.ps1 -T3s             # T3 会话（entry/exit/greeting/farewell/notify/会话 flag）
 #   powershell -NoProfile -File tools/mcpfabric/wgtest.ps1 -Role Server -Cmd "/wg version"
 # 约定：Server 桥走 command.run（假控制台），Client 桥走 chat.send（真实玩家身份）。
 # 前置：服务端与客户端都已在运行，客户端玩家已 op 到权限等级 2。
@@ -20,7 +22,9 @@ param(
     [switch]$T2,
     [switch]$T1x,
     [switch]$T2x,
-    [switch]$T3
+    [switch]$T3,
+    [switch]$T3w,
+    [switch]$T3s
 )
 
 $ErrorActionPreference = "Stop"
@@ -291,8 +295,24 @@ function Get-RegionsFile {
     return Join-Path $Root "run-server/config/worldguard/worlds/$World/regions.yml"
 }
 
+function Reset-TestState {
+    # 每个用例段开头把玩家与环境恢复到确定状态：清残留区域、清状态效果、回生存、晴天、清掉落物。
+    # 历史测试留下的重叠区域会让区域内的 BUILD 判定整体变成拒绝，必须清掉。
+    foreach ($id in @("wgt2","wgt3","wgt4","wgt5","wgt6","wgt7","wgt8","wgt9","wgt10","wgt11","wgtx","wgtxchild","manualtest","dbg1","dbg2","shutdown_persist","persistent_test")) {
+        $null = WgCmd -Command "rg remove -w world $id"
+    }
+    $null = WgCmd -Command "effect clear DevPlayer"
+    $null = WgCmd -Command "gamemode survival DevPlayer"
+    $null = WgCmd -Command "weather clear"
+    $null = WgCmd -Command "kill @e[type=minecraft:item]"
+    $null = WgCmd -Command "kill @e[type=minecraft:cow]"
+    $null = WgCmd -Command "kill @e[type=minecraft:pig]"
+    Start-Sleep -Milliseconds 800
+}
+
 function Invoke-T2 {
     if (-not (Require-PlayerOnline "T2")) { return }
+    Reset-TestState
     Write-Host "== T2.1 create a region from a WorldEdit selection =="
     New-RegionFromSelection -MinX 100 -MinZ 100 -MaxX 110 -MaxZ 110 -Id "wgt2"
     Assert (Wait-Chat -Pattern "A new region has been made named 'wgt2'" -TailCount 6) "T2.1 /rg define creates the region"
@@ -404,8 +424,11 @@ function Move-Player {
 }
 
 function Set-Corner {
-    param([ValidateSet(1, 2)][int]$Number, [int]$X, [int]$Z)
-    if (-not (Move-Player -X $X -Z $Z)) {
+    param([ValidateSet(1, 2)][int]$Number, [int]$X, [int]$Z, [switch]$Fixed)
+    if ($Fixed) {
+        # 目标区块刚加载时 tp 与落点查询会竞速，固定高度直接 tp 再等一会儿更稳。
+        Teleport-Player -X $X -Y 64 -Z $Z
+    } elseif (-not (Move-Player -X $X -Z $Z)) {
         Write-Host "        warning: player did not reach $X,$Z in time"
     }
     Me-Command "//pos$Number"
@@ -416,20 +439,32 @@ function Set-Corner {
 function New-RegionFromSelection {
     param(
         [int]$MinX, [int]$MinZ, [int]$MaxX, [int]$MaxZ,
-        [string]$Id
+        [string]$Id,
+        [switch]$ExpandVertically,
+        [switch]$Fixed
     )
-    Set-Corner -Number 1 -X $MinX -Z $MinZ
-    Set-Corner -Number 2 -X $MaxX -Z $MaxZ
+    Set-Corner -Number 1 -X $MinX -Z $MinZ -Fixed:$Fixed
+    Set-Corner -Number 2 -X $MaxX -Z $MaxZ -Fixed:$Fixed
+    if ($ExpandVertically) {
+        # 玩家落点高度随地形漂移，保护类用例的区域必须沿整列展开，否则 y=64 的方块可能落在区域外。
+        Me-Command "//expand vert"
+        [void](Wait-Chat -Pattern "expanded|Extended|扩展|扩大" -TailCount 4 -TimeoutSec 4)
+    }
     Me-Command "/rg define $Id"
 }
 
 function Invoke-T2x {
     if (-not (Require-PlayerOnline "T2x")) { return }
+    Reset-TestState
+    # 先加载区块并在 y=63 铺平台，否则玩家落点 y 会漂移，redefine 后的边界 y 不再是 64。
+    WgCmd -Command "forceload add 196 196 224 224" | Out-Null
+    WgCmd -Command "fill 196 63 196 224 63 224 minecraft:stone" | Out-Null
+    Start-Sleep -Milliseconds 500
     Write-Host "== T2x.1 redefine 形状复制 =="
-    New-RegionFromSelection -MinX 200 -MinZ 200 -MaxX 210 -MaxZ 210 -Id "wgtx"
+    New-RegionFromSelection -MinX 200 -MinZ 200 -MaxX 210 -MaxZ 210 -Id "wgtx" -Fixed
     Assert (Wait-Chat -Pattern "A new region has been made named 'wgtx'" -TailCount 6) "T2x.1 建立 wgtx"
-    Set-Corner -Number 1 -X 200 -Z 200
-    Set-Corner -Number 2 -X 220 -Z 220
+    Set-Corner -Number 1 -X 200 -Z 200 -Fixed
+    Set-Corner -Number 2 -X 220 -Z 220 -Fixed
     Me-Command "/rg redefine wgtx"
     Assert (Wait-Chat -Pattern "has been updated with a new area" -TailCount 6) "T2x.1 redefine 更新区域"
     Me-Command "/rg info wgtx"
@@ -570,7 +605,7 @@ function Set-Bypass {
             Write-Host "        WARN 无法读取 bypass 状态，重试"
             continue
         }
-        if ($state -eq $Enabled) { return }
+        if ($state -eq $Enabled) { Start-Sleep -Seconds 3; return }
     }
     Write-Host "        WARN 无法把 bypass 置为 $Enabled"
 }
@@ -602,17 +637,45 @@ function Reset-Region {
     param([string]$Id)
     WgCmd -Command "rg remove -w world $Id" | Out-Null
     Start-Sleep -Milliseconds 400
-    New-RegionFromSelection -MinX 206 -MinZ 206 -MaxX 212 -MaxZ 212 -Id $Id
+    New-RegionFromSelection -MinX 206 -MinZ 206 -MaxX 212 -MaxZ 212 -Id $Id -ExpandVertically
     Start-Sleep -Milliseconds 400
 }
 
+function Protect-TestPlayer {
+    # 测试场地可能在水下（T3.8 的 (300,80,300) 一带是海洋），给玩家生存能力，避免死亡后
+    # 客户端停在死亡界面、传送与交互全部失效。
+    WgCmd -Command "effect give DevPlayer minecraft:water_breathing 1200 0 true" | Out-Null
+    WgCmd -Command "effect give DevPlayer minecraft:resistance 1200 4 true" | Out-Null
+    WgCmd -Command "heal DevPlayer" | Out-Null
+}
+
+function Ensure-PlayerRespawned {
+    $screen = (Rpc -Method "screen.get" -Params @{} -Role "Client").result
+    if ($screen.screen -eq "death") {
+        WgCmd -Command "effect give DevPlayer minecraft:water_breathing 1200 0 true" | Out-Null
+        [void](Rpc -Method "ui.click" -Params @{ widget = 0 } -Role "Client")
+        Start-Sleep -Seconds 3
+    }
+}
 function Invoke-T3 {
     if (-not (Require-PlayerOnline "T3")) { return }
+    Reset-TestState
+    Ensure-PlayerRespawned
+    Protect-TestPlayer
+
+    # 创造模式的瞬间破坏能稳定触发 PlayerBlockBreakEvents；生存模式的 instant 破坏不会真正发包。
+    WgCmd -Command "gamemode creative DevPlayer" | Out-Null
+    Start-Sleep -Milliseconds 600
 
     Write-Host "== T3 准备：清理场地并重建 wgt3 =="
+    # T2x 会把人带到别处，测试区的区块可能已卸载；fill/define 都需要区块已加载。
+    WgCmd -Command "forceload add 200 200 220 220" | Out-Null
+    # 历史用例会在 206..212 挖出深坑，先补一层地板，否则玩家会掉到 y=58 够不到 y=64 的方块。
+    WgCmd -Command "fill 202 63 206 214 63 212 minecraft:stone" | Out-Null
     Clear-Box -X1 202 -Y1 64 -Z1 206 -X2 214 -Y2 66 -Z2 212
     Reset-Region -Id "wgt3"
-    Assert (Wait-Chat -Pattern "NOW PROTECTED" -TailCount 8) "T3.0 区域 wgt3 已重建"
+    Me-Command "/rg info wgt3 -w world"
+    Assert (Wait-Chat -Pattern "Region: wgt3" -TailCount 10) "T3.0 区域 wgt3 已重建"
 
     Write-Host "== T3.1 build flag：非成员拒绝、成员放行 =="
     Set-Bypass -Enabled $false
@@ -624,6 +687,11 @@ function Invoke-T3 {
     Assert (Wait-Chat -Pattern "can't break that block here" -TailCount 12) "T3.1 收到破坏拒绝提示"
     Me-Command "/rg addmember wgt3 DevPlayer"
     Assert (Wait-Chat -Pattern "updated with new members" -TailCount 12) "T3.1 将玩家加入成员"
+    # 上一次被拒绝的破坏会让客户端以为方块已消失，先由服务端重新放置并等客户端同步。
+    Rpc -Method "interact.stopBreaking" -Params @{} -Role "Client" | Out-Null
+    Set-Block -X 209 -Y 64 -Z 209 -Id "minecraft:stone"
+    Move-Player -X 208 -Y 64 -Z 209 | Out-Null
+    Start-Sleep -Milliseconds 900
     Break-BlockInstant -X 209 -Y 64 -Z 209
     Assert (Wait-Block -X 209 -Y 64 -Z 209 -Expected "minecraft:air" -TimeoutSec 8) "T3.1 成员可破坏区域方块"
     Me-Command "/rg removemember wgt3 DevPlayer"
@@ -670,11 +738,15 @@ function Invoke-T3 {
     if ($cow) {
         Move-Player -X 208 -Y 64 -Z 209 | Out-Null
         Rpc -Method "control.lookAt" -Params @{ x = 209.5; y = 64.8; z = 209.5 } -Role "Client" | Out-Null
+        # damage-animals 默认 DENY，但首次攻击可能受客户端预测影响；直接分别验证 allow 与 deny。
+        Me-Command "/rg flag wgt3 damage-animals allow"
+        Assert (Wait-Chat -Pattern "damage-animals set on 'wgt3' to 'ALLOW'" -TailCount 12) "T3.3 设置 damage-animals allow"
+        Rpc -Method "control.lookAt" -Params @{ x = 209.5; y = 64.8; z = 209.5 } -Role "Client" | Out-Null
         $before = (Rpc -Method "entities.get" -Params @{ uuid = $cow } -Role "Server").result.health
         Rpc -Method "interact.attackEntity" -Params @{ uuid = $cow } -Role "Client" | Out-Null
         Start-Sleep -Milliseconds 900
         $after = (Rpc -Method "entities.get" -Params @{ uuid = $cow } -Role "Server").result.health
-        Assert ($after -lt $before) "T3.3 默认允许伤害动物（$before -> $after）"
+        Assert ($after -lt $before) "T3.3 damage-animals allow 时伤害生效（$before -> $after）"
         $marker = New-ChatMarker
         Send-ChatMarker -Marker $marker
         Me-Command "/rg flag wgt3 damage-animals deny"
@@ -727,6 +799,8 @@ function Invoke-T3 {
 
     Write-Host "== T3.5 爆炸按 tnt 标记 =="
     Clear-Box -X1 206 -Y1 64 -Z1 206 -X2 212 -Y2 66 -Z2 212
+    # 玩家站在爆心旁边会被炸死，先给抗性并在用例后治疗。
+    WgCmd -Command "effect give DevPlayer minecraft:resistance 30 4 true" | Out-Null
     Set-Block -X 209 -Y 64 -Z 209 -Id "minecraft:stone"
     WgCmd -Command "summon minecraft:tnt 209.5 65 209.5 {fuse:20}" | Out-Null
     Start-Sleep -Seconds 6
@@ -736,6 +810,8 @@ function Invoke-T3 {
     Set-Block -X 209 -Y 64 -Z 209 -Id "minecraft:stone"
     WgCmd -Command "summon minecraft:tnt 209.5 65 209.5 {fuse:20}" | Out-Null
     Assert (Wait-Block -X 209 -Y 64 -Z 209 -Expected "minecraft:air" -TimeoutSec 10) "T3.5 tnt allow 后爆炸破坏方块"
+    WgCmd -Command "heal DevPlayer" | Out-Null
+    WgCmd -Command "effect clear DevPlayer" | Out-Null
     Me-Command "/rg flag wgt3 tnt"
     Start-Sleep -Milliseconds 400
 
@@ -776,6 +852,206 @@ function Invoke-T3 {
     Start-Sleep -Milliseconds 500
 }
 
+function Get-WorldConfigPath {
+    return (Join-Path $Root "run-server/config/worldguard/worlds/world/config.yml")
+}
+
+function Set-WorldConfigText {
+    param([string]$Text)
+    [System.IO.File]::WriteAllText((Get-WorldConfigPath), $Text, (New-Object System.Text.UTF8Encoding($false)))
+}
+
+function Get-Weather {
+    return (Rpc -Method "world.getTimeAndWeather" -Params @{} -Role "Server").result
+}
+
+function Wait-Weather {
+    param(
+        [bool]$Raining,
+        [bool]$Thundering,
+        [int]$TimeoutSec = 8
+    )
+    $deadline = (Get-Date).AddSeconds($TimeoutSec)
+    do {
+        $weather = Get-Weather
+        if ($weather.raining -eq $Raining -and $weather.thundering -eq $Thundering) { return $true }
+        Start-Sleep -Milliseconds 250
+    } while ((Get-Date) -lt $deadline)
+    return $false
+}
+
+function Invoke-T3w {
+    if (-not (Require-PlayerOnline "T3w")) { return }
+    Reset-TestState
+    Ensure-PlayerRespawned
+    Protect-TestPlayer
+
+    # 火焰/点火/液体用例依赖生存模式的交互路径。
+    WgCmd -Command "gamemode survival DevPlayer" | Out-Null
+    Start-Sleep -Milliseconds 600
+
+    $configPath = Get-WorldConfigPath
+    $originalConfig = Get-Content -Raw -Encoding UTF8 $configPath
+    $originalRandomTick = ((Rpc -Method "command.run" -Params @{ command = "gamerule randomTickSpeed" } -Role "Server").result.output -join "`n")
+
+    Write-Host "== T3w 准备：清理场地并重建 wgt7 =="
+    WgCmd -Command "forceload add 394 394 414 410" | Out-Null
+    Clear-Box -X1 396 -Y1 62 -Z1 396 -X2 412 -Y2 67 -Z2 408
+    Clear-Box -X1 396 -Y1 63 -Z1 396 -X2 412 -Y2 63 -Z2 408
+    WgCmd -Command "fill 396 63 396 412 63 408 minecraft:stone" | Out-Null
+    Move-Player -X 400 -Y 64 -Z 400 | Out-Null
+    Set-Corner -Number 1 -X 400 -Z 400
+    Set-Corner -Number 2 -X 406 -Z 406
+    Me-Command "//expand vert"
+    [void](Wait-Chat -Pattern "expanded|Extended|扩展|扩大" -TailCount 4 -TimeoutSec 4)
+    Me-Command "/rg define wgt7"
+    Me-Command "/rg info wgt7 -w world"
+    Assert (Wait-Chat -Pattern "Region: wgt7" -TailCount 10) "T3w.0 区域 wgt7 已建立"
+    Set-Bypass -Enabled $false
+    Me-Command "/rg addmember wgt7 DevPlayer"
+    Assert (Wait-Chat -Pattern "updated with new members" -TailCount 12) "T3w.0 将玩家加入成员"
+    $null = (Rpc -Method "command.run" -Params @{ command = "gamerule randomTickSpeed 100" } -Role "Server")
+
+    # 下雨会按原版行为直接浇灭火焰，不受 fire-spread 控制，先清天气保证用例可复现。
+    WgCmd -Command "weather clear" | Out-Null
+    Start-Sleep -Milliseconds 600
+    Write-Host "== T3.7 火焰：fire-spread / lighter / lava-fire =="
+    Me-Command "/rg flag wgt7 fire-spread deny"
+    Assert (Wait-Chat -Pattern "fire-spread set on 'wgt7' to 'DENY'" -TailCount 8) "T3.7 设置 fire-spread deny"
+    Set-Block -X 402 -Y 64 -Z 401 -Id "minecraft:oak_planks"
+    # 火需要下方的支撑方块，否则会立刻消失。
+    Set-Block -X 401 -Y 63 -Z 401 -Id "minecraft:stone"
+    Set-Block -X 401 -Y 64 -Z 401 -Id "minecraft:fire"
+    Start-Sleep -Seconds 10
+    Assert ((Get-Block -X 402 -Y 64 -Z 401) -eq "minecraft:oak_planks") "T3.7 fire-spread deny 时木板不被烧毁"
+    Assert ((Get-Block -X 401 -Y 64 -Z 401) -eq "minecraft:fire") "T3.7 fire-spread deny 时火焰不熄灭"
+
+    Me-Command "/rg flag wgt7 lava-fire deny"
+    Assert (Wait-Chat -Pattern "lava-fire set on 'wgt7' to 'DENY'" -TailCount 8) "T3.7 设置 lava-fire deny"
+    Set-Block -X 403 -Y 64 -Z 401 -Id "minecraft:oak_planks"
+    Set-Block -X 404 -Y 64 -Z 401 -Id "minecraft:lava"
+    Start-Sleep -Seconds 8
+    Assert ((Get-Block -X 403 -Y 64 -Z 401) -eq "minecraft:oak_planks") "T3.7 lava-fire deny 时岩浆不点燃木板"
+
+    Me-Command "/rg flag wgt7 lighter deny"
+    Assert (Wait-Chat -Pattern "lighter set on 'wgt7' to 'DENY'" -TailCount 8) "T3.7 设置 lighter deny"
+    # 用 item replace 精确放到主手第一格：give 可能落到别的槽位，导致右键不是打火石。
+    WgCmd -Command "item replace entity DevPlayer hotbar.0 with minecraft:flint_and_steel" | Out-Null
+    Start-Sleep -Milliseconds 600
+    Rpc -Method "inventory.selectHotbar" -Params @{ slot = 0 } -Role "Client" | Out-Null
+    Start-Sleep -Milliseconds 400
+    Set-Block -X 405 -Y 64 -Z 401 -Id "minecraft:stone"
+    Move-Player -X 404 -Y 64 -Z 401 | Out-Null
+    Rpc -Method "control.lookAt" -Params @{ x = 405.5; y = 64.5; z = 401.5 } -Role "Client" | Out-Null
+    Start-Sleep -Milliseconds 500
+    Use-Block -X 405 -Y 64 -Z 401 -Face "up"
+    Start-Sleep -Seconds 2
+    $lighterDenied = Get-Block -X 405 -Y 65 -Z 401
+    Assert ($lighterDenied -eq "minecraft:air") "T3.7 lighter deny 时点火失败（实际 $lighterDenied）"
+    Set-Block -X 409 -Y 64 -Z 401 -Id "minecraft:stone"
+    Move-Player -X 408 -Y 64 -Z 401 | Out-Null
+    Rpc -Method "control.lookAt" -Params @{ x = 409.5; y = 64.5; z = 401.5 } -Role "Client" | Out-Null
+    Start-Sleep -Milliseconds 500
+    Use-Block -X 409 -Y 64 -Z 401 -Face "up"
+    Start-Sleep -Seconds 2
+    Assert ((Get-Block -X 409 -Y 65 -Z 401) -eq "minecraft:fire") "T3.7 区域外点火成功（对照）"
+
+    Write-Host "== T3.11 世界规则：天气与生长 =="
+    Set-WorldConfigText -Text @"
+regions:
+    titles-always-use-default-times: true
+    protect-against-liquid-flow: true
+weather:
+    always-raining: true
+"@
+    $null = (Rpc -Method "command.run" -Params @{ command = "wg reload" } -Role "Server")
+    Start-Sleep -Seconds 1
+    Assert (Wait-Weather -Raining $true -Thundering $false -TimeoutSec 8) "T3.11 always-raining 生效"
+
+    Set-WorldConfigText -Text @"
+regions:
+    titles-always-use-default-times: true
+    protect-against-liquid-flow: true
+weather:
+    always-thundering: true
+"@
+    $null = (Rpc -Method "command.run" -Params @{ command = "wg reload" } -Role "Server")
+    Start-Sleep -Seconds 1
+    Assert (Wait-Weather -Raining $true -Thundering $true -TimeoutSec 8) "T3.11 always-thundering 生效"
+
+    Set-WorldConfigText -Text @"
+regions:
+    titles-always-use-default-times: true
+    protect-against-liquid-flow: true
+weather:
+    disable-weather: true
+"@
+    $null = (Rpc -Method "command.run" -Params @{ command = "wg reload" } -Role "Server")
+    $null = (Rpc -Method "command.run" -Params @{ command = "weather rain" } -Role "Server")
+    Assert (Wait-Weather -Raining $false -Thundering $false -TimeoutSec 8) "T3.11 disable-weather 时下雨被压回晴天"
+
+    Set-WorldConfigText -Text @"
+regions:
+    titles-always-use-default-times: true
+    protect-against-liquid-flow: true
+dynamics:
+    disable-leaf-decay: true
+"@
+    $null = (Rpc -Method "command.run" -Params @{ command = "wg reload" } -Role "Server")
+    WgCmd -Command "setblock 401 64 405 minecraft:oak_leaves[persistent=false,distance=7]" | Out-Null
+    Start-Sleep -Seconds 10
+    Assert ((Get-Block -X 401 -Y 64 -Z 405) -eq "minecraft:oak_leaves") "T3.11 disable-leaf-decay 时树叶不凋零"
+
+    Set-WorldConfigText -Text @"
+regions:
+    titles-always-use-default-times: true
+    protect-against-liquid-flow: true
+dynamics:
+    disable-grass-growth: true
+    disable-leaf-decay: true
+"@
+    $null = (Rpc -Method "command.run" -Params @{ command = "wg reload" } -Role "Server")
+    Set-Block -X 402 -Y 64 -Z 405 -Id "minecraft:grass_block"
+    Set-Block -X 403 -Y 64 -Z 405 -Id "minecraft:dirt"
+    Start-Sleep -Seconds 12
+    Assert ((Get-Block -X 403 -Y 64 -Z 405) -eq "minecraft:dirt") "T3.11 disable-grass-growth 时泥土不长草"
+
+    Write-Host "== T3.12 液体与雪冰：water-flow / lava-flow =="
+    Clear-Box -X1 400 -Y1 64 -Z1 400 -X2 406 -Y2 66 -Z2 406
+    WgCmd -Command "setblock 402 64 403 minecraft:water" | Out-Null
+    Start-Sleep -Seconds 4
+    $waterControl = Get-Block -X 403 -Y 64 -Z 403
+    Assert ($waterControl -eq "minecraft:water") "T3.12 默认配置下水流会扩散（对照，实际 $waterControl）"
+    Me-Command "/rg flag wgt7 water-flow deny"
+    Assert (Wait-Chat -Pattern "water-flow set on 'wgt7' to 'DENY'" -TailCount 8) "T3.12 设置 water-flow deny"
+    Clear-Box -X1 402 -Y1 64 -Z1 403 -X2 406 -Y2 64 -Z2 406
+    WgCmd -Command "setblock 402 64 403 minecraft:water" | Out-Null
+    Start-Sleep -Seconds 4
+    $waterDenied = Get-Block -X 403 -Y 64 -Z 403
+    Assert ($waterDenied -eq "minecraft:air") "T3.12 water-flow deny 时水不扩散（实际 $waterDenied）"
+
+    Me-Command "/rg flag wgt7 lava-flow deny"
+    Assert (Wait-Chat -Pattern "lava-flow set on 'wgt7' to 'DENY'" -TailCount 8) "T3.12 设置 lava-flow deny"
+    WgCmd -Command "setblock 402 64 404 minecraft:lava" | Out-Null
+    Start-Sleep -Seconds 4
+    Assert ((Get-Block -X 403 -Y 64 -Z 404) -eq "minecraft:air") "T3.12 lava-flow deny 时岩浆不扩散"
+
+    Write-Host "== T3w 清理 =="
+    Set-WorldConfigText -Text $originalConfig
+    $null = (Rpc -Method "command.run" -Params @{ command = "wg reload" } -Role "Server")
+    if ($originalRandomTick -match "randomTickSpeed is currently set to: (\d+)") {
+        $null = (Rpc -Method "command.run" -Params @{ command = ("gamerule randomTickSpeed " + $Matches[1]) } -Role "Server")
+    } else {
+        $null = (Rpc -Method "command.run" -Params @{ command = "gamerule randomTickSpeed 3" } -Role "Server")
+    }
+    WgCmd -Command "kill @e[type=minecraft:cow]" | Out-Null
+    Clear-Box -X1 396 -Y1 62 -Z1 396 -X2 412 -Y2 67 -Z2 408
+    Clear-Box -X1 396 -Y1 63 -Z1 396 -X2 412 -Y2 63 -Z2 408
+    WgCmd -Command "rg remove -w world wgt7" | Out-Null
+    Move-Player -X 400 -Y 64 -Z 400 | Out-Null
+    Start-Sleep -Milliseconds 500
+}
+
 function Report-Result {
     param([string]$Stage)
     if ($script:Failures.Count -gt 0) {
@@ -809,6 +1085,244 @@ if ($T1x) {
     exit 0
 }
 
+function Get-PlayerState {
+    return (Rpc -Method "player.getState" -Params @{} -Role "Client").result
+}
+
+function Teleport-Player {
+    param([int]$X, [int]$Y = 64, [int]$Z)
+    WgCmd -Command ("tp DevPlayer {0} {1} {2}" -f $X, $Y, $Z) | Out-Null
+    Start-Sleep -Milliseconds 900
+}
+
+function Ensure-BypassOff {
+    # 用行为探测 bypass：在区域内以非成员身份尝试破坏石头，破坏了说明 bypass 开着。
+    param([int]$X = 407, [int]$Y = 64, [int]$Z = 404)
+    for ($attempt = 0; $attempt -lt 4; $attempt++) {
+        Set-Block -X $X -Y $Y -Z $Z -Id "minecraft:stone"
+        Start-Sleep -Milliseconds 250
+        Break-BlockInstant -X $X -Y $Y -Z $Z
+        Start-Sleep -Milliseconds 1300
+        if ((Get-Block -X $X -Y $Y -Z $Z) -eq "minecraft:stone") {
+            Set-Block -X $X -Y $Y -Z $Z -Id "minecraft:air"
+            return $true
+        }
+        Me-Command "/rg toggle-bypass" | Out-Null
+        Start-Sleep -Milliseconds 900
+    }
+    Set-Block -X $X -Y $Y -Z $Z -Id "minecraft:air"
+    Write-Host "        WARN 无法确认 bypass 已关闭"
+    return $false
+}
+
+function Invoke-T3s {
+    if (-not (Require-PlayerOnline "T3s")) { return }
+    Reset-TestState
+    Ensure-PlayerRespawned
+    Protect-TestPlayer
+    Write-Host "== T3.9 会话通知：entry / exit / greeting / farewell / notify =="
+    WgCmd -Command "rg remove -w world wgt8" | Out-Null
+    WgCmd -Command "gamemode survival DevPlayer" | Out-Null
+    WgCmd -Command "effect clear DevPlayer" | Out-Null
+    WgCmd -Command "rg remove -w world wgt10" | Out-Null
+    # 铺一块石头平台，避免玩家/动物在测试中下落离开区域。
+    WgCmd -Command "forceload add 394 396 412 408" | Out-Null
+    WgCmd -Command "fill 394 63 396 412 63 408 minecraft:stone" | Out-Null
+    WgCmd -Command "fill 394 64 396 412 70 408 minecraft:air" | Out-Null
+    WgCmd -Command "forceload add 396 396 412 412" | Out-Null
+    # 区域在 y 方向上跨 55..70，避免玩家走动/下落时掉出只有一层厚的区域。
+    Teleport-Player -X 400 -Y 55 -Z 400
+    Me-Command "//pos1" | Out-Null
+    Start-Sleep -Milliseconds 400
+    Teleport-Player -X 410 -Y 70 -Z 405
+    Me-Command "//pos2" | Out-Null
+    Start-Sleep -Milliseconds 400
+    Me-Command "/rg define wgt8"
+    Me-Command "/rg info wgt8 -w world"
+    Assert (Wait-Chat -Pattern "Region: wgt8" -TailCount 10) "T3s.0 区域 wgt8 已建立"
+    Set-Bypass -Enabled $false
+
+    Me-Command "/rg flag wgt8 entry deny"
+    Assert (Wait-Chat -Pattern "entry set on 'wgt8' to 'DENY'" -TailCount 8) "T3.9 设置 entry deny"
+    Teleport-Player -X 396 -Y 64 -Z 403
+    $marker = New-ChatMarker
+    Send-ChatMarker -Marker $marker
+    Teleport-Player -X 405 -Y 64 -Z 403
+    Start-Sleep -Milliseconds 1500
+    $state = Get-PlayerState
+    Write-Host "        entry deny 后位置 x=$($state.x)"
+    Assert (Wait-ChatAfterMarker -Marker $marker -Pattern "not permitted to enter this area") "T3.9 entry deny 提示"
+    Assert ($state.x -lt 400) "T3.9 entry deny 阻止进入（实际 x=$($state.x)）"
+
+    Me-Command "/rg flag wgt8 entry allow"
+    Me-Command "/rg flag wgt8 greeting Welcome to wgt8"
+    Assert (Wait-Chat -Pattern "greeting set on 'wgt8'" -TailCount 10) "T3.9 设置 greeting"
+    Teleport-Player -X 396 -Y 64 -Z 403
+    $marker = New-ChatMarker
+    Send-ChatMarker -Marker $marker
+    Teleport-Player -X 405 -Y 64 -Z 403
+    Assert (Wait-ChatAfterMarker -Marker $marker -Pattern "Welcome to wgt8") "T3.9 greeting 进入时显示"
+    $state = Get-PlayerState
+    Assert ([math]::Round($state.x) -ge 400) "T3.9 entry allow 时玩家留在区域内"
+
+    Me-Command "/rg flag wgt8 farewell Bye from wgt8"
+    Assert (Wait-Chat -Pattern "farewell set on 'wgt8'" -TailCount 10) "T3.9 设置 farewell"
+    Teleport-Player -X 396 -Y 64 -Z 403
+    Teleport-Player -X 405 -Y 64 -Z 403
+    $marker = New-ChatMarker
+    Send-ChatMarker -Marker $marker
+    Teleport-Player -X 396 -Y 64 -Z 403
+    Assert (Wait-ChatAfterMarker -Marker $marker -Pattern "Bye from wgt8") "T3.9 farewell 离开时显示"
+
+    Me-Command "/rg flag wgt8 notify-enter true"
+    Assert (Wait-Chat -Pattern "notify-enter set on 'wgt8'" -TailCount 10) "T3.9 设置 notify-enter"
+    $marker = New-ChatMarker
+    Send-ChatMarker -Marker $marker
+    Teleport-Player -X 405 -Y 64 -Z 403
+    Assert (Wait-ChatAfterMarker -Marker $marker -Pattern "entered NOTIFY region") "T3.9 notify-enter 广播"
+
+    Set-Bypass -Enabled $false
+    Me-Command "/rg flag wgt8 exit deny"
+    Assert (Wait-Chat -Pattern "exit set on 'wgt8' to 'DENY'" -TailCount 10) "T3.9 设置 exit deny"
+    Assert ((Get-BypassState) -eq $false) "T3.9 exit deny 前 bypass 已关闭"
+    Teleport-Player -X 396 -Y 64 -Z 403
+    Teleport-Player -X 405 -Y 64 -Z 403
+    Start-Sleep -Milliseconds 800
+    Teleport-Player -X 405 -Y 64 -Z 403
+    $marker = New-ChatMarker
+    Send-ChatMarker -Marker $marker
+    Teleport-Player -X 396 -Y 64 -Z 403
+    Start-Sleep -Milliseconds 1500
+    $state = Get-PlayerState
+    Write-Host "        exit deny 后位置 x=$($state.x)"
+    Assert (Wait-ChatAfterMarker -Marker $marker -Pattern "not permitted to leave this area") "T3.9 exit deny 提示"
+    Assert ($state.x -ge 400) "T3.9 exit deny 阻止离开（实际 x=$($state.x)）"
+    # 清掉 T3.9 用到的会话 flag：exit deny 会让后续"出区域再进"步骤无法真的跨越边界。
+    foreach ($f in @("exit", "entry", "greeting", "farewell", "notify-enter")) {
+        Me-Command "/rg flag wgt8 $f" | Out-Null
+        Start-Sleep -Milliseconds 400
+    }
+    Assert (Wait-Chat -Pattern "Region flag exit removed from 'wgt8'" -TailCount 10) "T3.9 清理会话 flag"
+    Assert (Ensure-BypassOff) "T3.9 结束后 bypass 已关闭（行为探测）"
+
+    Write-Host "== T3.10 会话 flag：heal / feed / invincibility / god / game-mode / time-lock / weather-lock =="
+    Me-Command "/rg flag wgt8 exit allow"
+    Me-Command "/rg addmember wgt8 DevPlayer"
+    Assert (Wait-Chat -Pattern "updated with new members" -TailCount 12) "T3.10 将玩家加入成员"
+    # 会话 flag 的处理器只对非 bypass 玩家生效，这里再确认一次 bypass 已关闭。
+    # bypass 已由上面的 Ensure-BypassOff 行为探测确认为关闭，这里不再重复切换。
+    WgCmd -Command "gamemode survival DevPlayer" | Out-Null
+    Teleport-Player -X 405 -Y 64 -Z 403
+
+    Me-Command "/rg flag wgt8 heal-amount 2"
+    Me-Command "/rg flag wgt8 heal-delay 1"
+    Assert (Wait-Chat -Pattern "heal-amount set on 'wgt8'" -TailCount 10) "T3.10 设置 heal-amount"
+    WgCmd -Command "damage DevPlayer 8 minecraft:generic" | Out-Null
+    Start-Sleep -Milliseconds 700
+    $before = (Get-PlayerState).health
+    Start-Sleep -Seconds 3
+    $after = (Get-PlayerState).health
+    Assert ($after -gt $before) "T3.10 heal 持续恢复生命（$before -> $after）"
+    Me-Command "/rg flag wgt8 heal-amount" | Out-Null
+    Assert (Wait-Chat -Pattern "heal-amount removed from 'wgt8'" -TailCount 10) "T3.10 清除 heal-amount"
+
+    WgCmd -Command "effect give DevPlayer minecraft:hunger 30 255" | Out-Null
+    $foodNow = (Get-PlayerState).food
+    for ($i = 0; $i -lt 25 -and $foodNow -ge 8; $i++) {
+        Start-Sleep -Seconds 1
+        $foodNow = (Get-PlayerState).food
+    }
+    WgCmd -Command "effect clear DevPlayer" | Out-Null
+    WgCmd -Command "rg remove -w world wgt10" | Out-Null
+    # 铺一块石头平台，避免玩家/动物在测试中下落离开区域。
+    WgCmd -Command "forceload add 394 396 412 408" | Out-Null
+    WgCmd -Command "fill 394 63 396 412 63 408 minecraft:stone" | Out-Null
+    WgCmd -Command "fill 394 64 396 412 70 408 minecraft:air" | Out-Null
+    Me-Command "/rg flag wgt8 feed-amount 2"
+    Me-Command "/rg flag wgt8 feed-delay 1"
+    Assert (Wait-Chat -Pattern "feed-amount set on 'wgt8'" -TailCount 10) "T3.10 设置 feed-amount"
+    $foodBefore = (Get-PlayerState).food
+    Start-Sleep -Seconds 4
+    $foodAfter = (Get-PlayerState).food
+    Assert ($foodAfter -gt $foodBefore) "T3.10 feed 恢复饥饿值（$foodBefore -> $foodAfter）"
+    Me-Command "/rg flag wgt8 feed-amount" | Out-Null
+    Assert (Wait-Chat -Pattern "feed-amount removed from 'wgt8'" -TailCount 10) "T3.10 清除 feed-amount"
+
+    Me-Command "/rg flag wgt8 invincible allow"
+    Assert (Wait-Chat -Pattern "invincible set on 'wgt8'" -TailCount 10) "T3.10 设置 invincible allow"
+    Teleport-Player -X 396 -Y 64 -Z 403
+    Teleport-Player -X 405 -Y 64 -Z 403
+    Start-Sleep -Milliseconds 600
+    $h0 = (Get-PlayerState).health
+    WgCmd -Command "damage DevPlayer 5 minecraft:generic" | Out-Null
+    Start-Sleep -Milliseconds 900
+    $h1 = (Get-PlayerState).health
+    Assert ($h1 -eq $h0) "T3.10 invincible allow 时伤害被免（$h0 -> $h1）"
+    Me-Command "/rg flag wgt8 invincible deny"
+    Assert (Wait-Chat -Pattern "invincible set on 'wgt8' to 'DENY'" -TailCount 10) "T3.10 设置 invincible deny"
+    Teleport-Player -X 396 -Y 64 -Z 403
+    Teleport-Player -X 405 -Y 64 -Z 403
+    Start-Sleep -Milliseconds 600
+    $h2 = (Get-PlayerState).health
+    WgCmd -Command "damage DevPlayer 5 minecraft:generic" | Out-Null
+    Start-Sleep -Milliseconds 900
+    $h3 = (Get-PlayerState).health
+    Assert ($h3 -lt $h2) "T3.10 invincible deny 时伤害生效（$h2 -> $h3）"
+
+    WgCmd -Command "god DevPlayer" | Out-Null
+    Start-Sleep -Milliseconds 800
+    $g0 = (Get-PlayerState).health
+    WgCmd -Command "damage DevPlayer 5 minecraft:generic" | Out-Null
+    Start-Sleep -Milliseconds 900
+    $g1 = (Get-PlayerState).health
+    Assert ($g1 -ge $g0) "T3.10 /god 时伤害被免（$g0 -> $g1）"
+    WgCmd -Command "ungod DevPlayer" | Out-Null
+    Start-Sleep -Milliseconds 800
+
+    WgCmd -Command "heal DevPlayer" | Out-Null
+    Start-Sleep -Milliseconds 400
+    # game-mode 只在非 bypass 时应用：先临时移出成员身份，用行为探测确认 bypass 关闭，再加回。
+    Me-Command "/rg removemember wgt8 DevPlayer" | Out-Null
+    Start-Sleep -Milliseconds 500
+    Assert (Ensure-BypassOff) "T3.10 game-mode 前 bypass 已关闭（行为探测）"
+    Me-Command "/rg addmember wgt8 DevPlayer" | Out-Null
+    Assert (Wait-Chat -Pattern "updated with new members" -TailCount 8) "T3.10 game-mode 前重新加入成员"
+    Me-Command "/rg flag wgt8 game-mode creative"
+    Assert (Wait-Chat -Pattern "game-mode set on 'wgt8'" -TailCount 10) "T3.10 设置 game-mode creative"
+    Teleport-Player -X 396 -Y 64 -Z 403
+    Teleport-Player -X 405 -Y 64 -Z 403
+    $gm = (Get-PlayerState).gameMode
+    for ($i = 0; $i -lt 10 -and $gm -ne "creative"; $i++) {
+        Start-Sleep -Seconds 1
+        $gm = (Get-PlayerState).gameMode
+    }
+    Assert ($gm -eq "creative") "T3.10 game-mode creative 生效（实际 $gm）"
+
+    Me-Command "/rg flag wgt8 time-lock 6000"
+    Assert (Wait-Chat -Pattern "time-lock set on 'wgt8'" -TailCount 10) "T3.10 设置 time-lock"
+    Me-Command "/rg flag wgt8 weather-lock clear"
+    Assert (Wait-Chat -Pattern "weather-lock set on 'wgt8'" -TailCount 10) "T3.10 设置 weather-lock"
+
+    Write-Host "== T3s 清理 =="
+    WgCmd -Command "ungod DevPlayer" | Out-Null
+    WgCmd -Command "effect clear DevPlayer" | Out-Null
+    foreach ($leftover in @("wgt7", "wgt8", "wgt9", "wgt10", "wgt11")) {
+        WgCmd -Command "rg remove -w world $leftover" | Out-Null
+    }
+    # 铺一块石头平台，避免玩家/动物在测试中下落离开区域。
+    WgCmd -Command "forceload add 394 396 412 408" | Out-Null
+    WgCmd -Command "fill 394 63 396 412 63 408 minecraft:stone" | Out-Null
+    WgCmd -Command "fill 394 64 396 412 70 408 minecraft:air" | Out-Null
+    WgCmd -Command "heal DevPlayer" | Out-Null
+    # 创造模式的瞬间破坏不走 PlayerBlockBreakEvents，收尾必须回到生存模式。
+    WgCmd -Command "gamemode survival DevPlayer" | Out-Null
+    Clear-Box -X1 396 -Y1 62 -Z1 396 -X2 412 -Y2 67 -Z2 408
+    Clear-Box -X1 396 -Y1 63 -Z1 396 -X2 412 -Y2 63 -Z2 408
+    WgCmd -Command "rg remove -w world wgt8" | Out-Null
+    Move-Player -X 400 -Y 64 -Z 400 | Out-Null
+    Start-Sleep -Milliseconds 500
+}
+
 if ($T2x) {
     Invoke-T2x
     Report-Result "T2x"
@@ -821,6 +1335,18 @@ if ($T3) {
     exit 0
 }
 
+if ($T3w) {
+    Invoke-T3w
+    Report-Result "T3w"
+    exit 0
+}
+
+if ($T3s) {
+    Invoke-T3s
+    Report-Result "T3s"
+    exit 0
+}
+
 if ($Cmd) {
     if ($Role -eq "Server") {
         WgCmd -Command $Cmd | ConvertTo-Json -Depth 8
@@ -830,4 +1356,4 @@ if ($Cmd) {
     exit 0
 }
 
-Write-Host "Nothing to do. Pass -T0, -T1, -T2, -T1x, -T2x or -Cmd <command>."
+Write-Host "Nothing to do. Pass -T0, -T1, -T2, -T1x, -T2x, -T3, -T3w, -T3s or -Cmd <command>."

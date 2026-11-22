@@ -3,6 +3,9 @@ package net.astrorbits.worldguard.event
 import com.sk89q.worldedit.fabric.FabricAdapter
 import com.sk89q.worldedit.math.BlockVector3
 import com.sk89q.worldedit.world.block.BlockType
+import com.sk89q.worldguard.WorldGuard
+import com.sk89q.worldguard.fabric.FabricPlayer
+import com.sk89q.worldguard.fabric.FabricWorldGuardPlatform
 import com.sk89q.worldguard.fabric.cause.Cause
 import com.sk89q.worldguard.fabric.event.WGEventBus
 import com.sk89q.worldguard.fabric.event.block.BreakBlockEvent
@@ -16,6 +19,7 @@ import net.fabricmc.fabric.api.entity.event.v1.ServerLivingEntityEvents
 import net.fabricmc.fabric.api.event.player.PlayerBlockBreakEvents
 import net.fabricmc.fabric.api.event.player.UseBlockCallback
 import net.fabricmc.fabric.api.event.player.UseEntityCallback
+import net.minecraft.server.level.ServerPlayer
 import net.minecraft.world.InteractionResult
 import net.minecraft.world.level.block.state.BlockState
 
@@ -105,6 +109,17 @@ object FabricEventRegistrar {
     private fun registerEntityDamage() {
         ServerLivingEntityEvents.ALLOW_DAMAGE.register { entity, source, _ ->
             try {
+                // 区域 flag `invincible` 与 /god 都通过会话状态表达，先按会话判定。
+                if (entity is ServerPlayer) {
+                    val platform = WorldGuard.getInstance().getPlatform() as? FabricWorldGuardPlatform
+                    val manager = platform?.fabricSessionManager
+                    if (manager != null) {
+                        val localPlayer = FabricPlayer.wrap(entity)
+                        if (manager.get(localPlayer).isInvincible(localPlayer)) {
+                            return@register false
+                        }
+                    }
+                }
                 val causeEntity = source.entity ?: source.directEntity
                 val cause = causeEntity?.let { Cause.create(it) } ?: Cause.unknown()
                 val event = DamageEntityEvent(cause, entity)

@@ -23,23 +23,35 @@ import com.sk89q.worldedit.coremc.internal.CoreMcPlatform;
 import com.sk89q.worldedit.coremc.internal.CoreMcPlayer;
 import com.sk89q.worldedit.fabric.FabricAdapter;
 import com.sk89q.worldedit.util.Location;
+import com.sk89q.worldedit.world.gamemode.GameMode;
+import com.sk89q.worldedit.world.gamemode.GameModes;
 import com.sk89q.worldedit.world.weather.WeatherType;
 import com.sk89q.worldedit.world.weather.WeatherTypes;
 import com.sk89q.worldguard.LocalPlayer;
 import com.sk89q.worldguard.WorldGuard;
+import net.minecraft.core.Holder;
+import net.minecraft.core.Registry;
+import net.minecraft.core.registries.Registries;
 import net.minecraft.network.DisconnectionDetails;
 import net.minecraft.network.chat.Component;
+import net.minecraft.network.protocol.game.ClientboundGameEventPacket;
 import net.minecraft.network.protocol.game.ClientboundSetSubtitleTextPacket;
+import net.minecraft.network.protocol.game.ClientboundSetTimePacket;
 import net.minecraft.network.protocol.game.ClientboundSetTitleTextPacket;
 import net.minecraft.network.protocol.game.ClientboundSetTitlesAnimationPacket;
 import net.minecraft.server.level.ServerLevel;
 import net.minecraft.server.level.ServerPlayer;
 import net.minecraft.server.players.NameAndId;
 import net.minecraft.server.players.UserBanListEntry;
+import net.minecraft.world.clock.ClockNetworkState;
+import net.minecraft.world.clock.WorldClock;
+import net.minecraft.world.clock.WorldClocks;
 import net.minecraft.world.level.GameType;
+import net.minecraft.world.level.saveddata.WeatherData;
 
 import java.util.Date;
 import java.util.Locale;
+import java.util.Map;
 import java.util.Set;
 import java.util.logging.Level;
 
@@ -48,9 +60,9 @@ import java.util.logging.Level;
  *
  * <p>与上游的差异：</p>
  * <ul>
- *     <li>逐玩家时间依赖原版能力；26.2 的时间由世界时钟网络状态统一广播，无法按玩家单独下发，
- *     因此这里只记录会话状态（会话 flag 不会报错），并在首次设置时打印一次 WARNING；</li>
- *     <li>逐玩家天气同样只记录会话状态，每次设置 CLEAR/RAIN 时打一条 FINE 级别的说明日志；</li>
+ *     <li>逐玩家时间通过单独下发 {@link ClientboundSetTimePacket} 实现：只改该玩家的世界时钟网络状态，
+ *     绝对时间冻结速率，相对时间按世界时钟继续走；</li>
+ *     <li>逐玩家天气通过单独下发 {@link ClientboundGameEventPacket} 实现，只影响该玩家的客户端显示；</li>
  *     <li>原版 26.2 没有"玩家指南针指向"的公开接口，{@link #setCompassTarget(Location)} 为空实现；</li>
  *     <li>饱食度的 exhaustion 只有累加接口，{@link #getExhaustion()} 恒返回 {@code 0F}，
  *     {@link #setExhaustion(float)} 为空实现。</li>
@@ -61,7 +73,6 @@ public class FabricPlayer extends CoreMcPlayer implements LocalPlayer {
     private WeatherType playerWeather;
     private long playerTimeOffset;
     private boolean playerTimeRelative = true;
-    private boolean warnedAboutPlayerTime;
 
     /**
      * 包装一个服务端玩家。
@@ -155,12 +166,28 @@ public class FabricPlayer extends CoreMcPlayer implements LocalPlayer {
     @Override
     public void setPlayerWeather(WeatherType weather) {
         this.playerWeather = weather;
-        warnAboutPlayerWeather();
+        applyWeather(weather);
     }
 
     @Override
     public void resetPlayerWeather() {
         this.playerWeather = null;
+        ServerPlayer player = getPlayer();
+        WeatherData data = player.level().getWeatherData();
+        try {
+            if (data.isRaining()) {
+                player.connection.send(new ClientboundGameEventPacket(ClientboundGameEventPacket.START_RAINING, 0.0F));
+                player.connection.send(new ClientboundGameEventPacket(ClientboundGameEventPacket.RAIN_LEVEL_CHANGE,
+                        player.level().getRainLevel(1.0F)));
+            } else {
+                player.connection.send(new ClientboundGameEventPacket(ClientboundGameEventPacket.STOP_RAINING, 0.0F));
+                player.connection.send(new ClientboundGameEventPacket(ClientboundGameEventPacket.RAIN_LEVEL_CHANGE, 0.0F));
+            }
+            player.connection.send(new ClientboundGameEventPacket(ClientboundGameEventPacket.THUNDER_LEVEL_CHANGE,
+                    data.isThundering() ? 1.0F : 0.0F));
+        } catch (RuntimeException e) {
+            WorldGuard.logger.log(Level.FINE, "Failed to reset the per-player weather for " + getName() + ".", e);
+        }
     }
 
     @Override
@@ -177,13 +204,33 @@ public class FabricPlayer extends CoreMcPlayer implements LocalPlayer {
     public void setPlayerTime(long time, boolean relative) {
         this.playerTimeOffset = time;
         this.playerTimeRelative = relative;
-        warnAboutPlayerTime();
+
+        ServerPlayer player = getPlayer();
+        ServerLevel level = player.level();
+        try {
+            Registry<WorldClock> clocks = level.getServer().registryAccess().lookupOrThrow(Registries.WORLD_CLOCK);
+            Holder<WorldClock> overworldClock = clocks.getOrThrow(WorldClocks.OVERWORLD);
+            long currentTicks = level.clockManager().getTotalTicks(overworldClock);
+            long targetTicks = relative ? currentTicks + time : time;
+            float rate = relative ? 1.0F : 0.0F;
+            player.connection.send(new ClientboundSetTimePacket(
+                    level.getGameTime(),
+                    Map.of(overworldClock, new ClockNetworkState(targetTicks, 0.0F, rate))));
+        } catch (RuntimeException e) {
+            WorldGuard.logger.log(Level.FINE, "Failed to apply the per-player time for " + getName() + ".", e);
+        }
     }
 
     @Override
     public void resetPlayerTime() {
         this.playerTimeOffset = 0;
         this.playerTimeRelative = true;
+        ServerPlayer player = getPlayer();
+        try {
+            player.connection.send(player.level().clockManager().createFullSyncPacket());
+        } catch (RuntimeException e) {
+            WorldGuard.logger.log(Level.FINE, "Failed to reset the per-player time for " + getName() + ".", e);
+        }
     }
 
     @Override
@@ -250,19 +297,65 @@ public class FabricPlayer extends CoreMcPlayer implements LocalPlayer {
         return getPlayer().gameMode();
     }
 
-    private void warnAboutPlayerWeather() {
-        if (playerWeather == WeatherTypes.CLEAR || playerWeather == WeatherTypes.RAIN) {
-            WorldGuard.logger.log(Level.FINE,
-                    "Per-player weather is not supported on Fabric; only session state is tracked for " + getName() + ".");
-        }
+    /**
+     * 返回该玩家的 WorldEdit 游戏模式。
+     *
+     * <p>父类的默认实现不支持读写游戏模式，会话里的 game-mode flag 依赖本方法。</p>
+     *
+     * @return WorldEdit 游戏模式
+     */
+    @Override
+    public GameMode getGameMode() {
+        GameMode mode = GameModes.get(getPlayer().gameMode().getName());
+        return mode != null ? mode : super.getGameMode();
     }
 
-    private void warnAboutPlayerTime() {
-        if (!warnedAboutPlayerTime) {
-            warnedAboutPlayerTime = true;
-            WorldGuard.logger.log(Level.WARNING,
-                    "Per-player time is not supported on Minecraft 26.2 (world clock network states); "
-                            + "the time-lock flag will not change the client's time for " + getName() + ".");
+    /**
+     * 设置该玩家的游戏模式。
+     *
+     * @param gameMode 目标游戏模式
+     */
+    @Override
+    public void setGameMode(GameMode gameMode) {
+        if (gameMode == null) {
+            return;
+        }
+
+        GameType type = switch (gameMode.getId()) {
+            case "creative" -> GameType.CREATIVE;
+            case "adventure" -> GameType.ADVENTURE;
+            case "spectator" -> GameType.SPECTATOR;
+            default -> GameType.SURVIVAL;
+        };
+        boolean changed = getPlayer().setGameMode(type);
+        org.slf4j.LoggerFactory.getLogger("WorldGuardFabric").info(
+                "[wgf-gm] set {} -> {} changed={} current={}",
+                getPlayer().getName().getString(), gameMode.getId(), changed, getPlayer().gameMode());
+    }
+
+    /**
+     * 把会话天气锁定的值下发给该玩家的客户端。
+     *
+     * @param weather 目标天气，{@code null} 表示不处理
+     */
+    private void applyWeather(WeatherType weather) {
+        if (weather == null) {
+            return;
+        }
+        ServerPlayer player = getPlayer();
+        try {
+            if (weather == WeatherTypes.CLEAR) {
+                player.connection.send(new ClientboundGameEventPacket(ClientboundGameEventPacket.STOP_RAINING, 0.0F));
+                player.connection.send(new ClientboundGameEventPacket(ClientboundGameEventPacket.RAIN_LEVEL_CHANGE, 0.0F));
+                player.connection.send(new ClientboundGameEventPacket(ClientboundGameEventPacket.THUNDER_LEVEL_CHANGE, 0.0F));
+            } else if (weather == WeatherTypes.RAIN || weather == WeatherTypes.THUNDER_STORM) {
+                player.connection.send(new ClientboundGameEventPacket(ClientboundGameEventPacket.START_RAINING, 0.0F));
+                player.connection.send(new ClientboundGameEventPacket(ClientboundGameEventPacket.RAIN_LEVEL_CHANGE, 1.0F));
+                player.connection.send(new ClientboundGameEventPacket(ClientboundGameEventPacket.THUNDER_LEVEL_CHANGE,
+                        weather == WeatherTypes.THUNDER_STORM ? 1.0F : 0.0F));
+            }
+        } catch (RuntimeException e) {
+            WorldGuard.logger.log(Level.FINE, "Failed to apply the per-player weather for " + getName() + ".", e);
         }
     }
 }

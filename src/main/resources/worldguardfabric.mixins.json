@@ -5,8 +5,17 @@
     "compatibilityLevel": "JAVA_25",
     "mixins": [
         "BlockItemMixin",
+        "FireBlockMixin",
+        "FlintAndSteelItemMixin",
+        "FlowingFluidMixin",
+        "FoodDataHungerMixin",
+        "LavaFluidMixin",
+        "LeavesBlockMixin",
         "PistonBaseBlockMixin",
-        "ServerExplosionMixin"
+        "ServerExplosionMixin",
+        "ServerLevelPrecipitationMixin",
+        "ServerLevelWeatherMixin",
+        "SpreadingSnowyBlockMixin"
     ],
     "injectors": {
         "defaultRequire": 1

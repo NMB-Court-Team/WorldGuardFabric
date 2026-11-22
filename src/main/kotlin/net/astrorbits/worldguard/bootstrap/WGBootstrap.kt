@@ -14,7 +14,10 @@ import net.astrorbits.worldguard.command.WGCommandRoots
 import net.astrorbits.worldguard.command.WGCommandsManager
 import net.astrorbits.worldguard.command.WGDebugSuggestCommand
 import net.astrorbits.worldguard.event.FabricEventRegistrar
+import net.astrorbits.worldguard.move.FabricMoveBridge
 import net.fabricmc.fabric.api.command.v2.CommandRegistrationCallback
+import net.fabricmc.fabric.api.entity.event.v1.ServerEntityLevelChangeEvents
+import net.fabricmc.fabric.api.entity.event.v1.ServerPlayerEvents
 import net.fabricmc.fabric.api.event.lifecycle.v1.ServerLifecycleEvents
 import net.fabricmc.fabric.api.event.lifecycle.v1.ServerTickEvents
 import net.fabricmc.fabric.api.networking.v1.ServerPlayConnectionEvents
@@ -113,11 +116,32 @@ object WGBootstrap {
                 tickCounter = 0
                 newPlatform.fabricSessionManager?.tick()
             }
+            // 移动采样必须每 tick 执行：只有方块坐标变化时才会真正查询区域。
+            FabricMoveBridge.tick()
         }
 
         ServerPlayConnectionEvents.JOIN.register { handler, _, _ ->
             if (started) {
+                FabricMoveBridge.onJoin(handler.player)
                 newPlatform.fabricSessionManager?.onPlayerJoin(handler.player)
+            }
+        }
+
+        ServerPlayConnectionEvents.DISCONNECT.register { handler, _ ->
+            if (started) {
+                FabricMoveBridge.onDisconnect(handler.player)
+            }
+        }
+
+        ServerPlayerEvents.AFTER_RESPAWN.register { _, newPlayer, _ ->
+            if (started) {
+                FabricMoveBridge.onRespawn(newPlayer)
+            }
+        }
+
+        ServerEntityLevelChangeEvents.AFTER_PLAYER_CHANGE_LEVEL.register { player, _, _ ->
+            if (started) {
+                FabricMoveBridge.onLevelChange(player)
             }
         }
     }
