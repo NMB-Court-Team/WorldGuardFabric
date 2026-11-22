@@ -3,7 +3,7 @@
     "id": "worldguardfabric",
     "version": "${version}",
     "name": "WorldGuardFabric",
-    "description": "Fabric version of World Guard.",
+    "description": "WorldGuard ported to Fabric, powered by FastAsyncWorldEditFabric.",
     "authors": [],
     "contact": {},
     "license": "GPL-3.0",
@@ -21,6 +21,12 @@
                 "value": "net.astrorbits.worldguard.WorldGuardFabricMain",
                 "adapter": "kotlin"
             }
+        ],
+        "fastasyncworldedit:region_guard": [
+            {
+                "value": "net.astrorbits.worldguard.guard.RegionEditGuardEntrypointImpl",
+                "adapter": "kotlin"
+            }
         ]
     },
     "mixins": [
@@ -34,6 +40,7 @@
         "fabricloader": ">=${loader_version}",
         "fabric-language-kotlin": ">=${kotlin_loader_version}",
         "fabric-api": "*",
-        "minecraft": "${minecraft_version}"
+        "minecraft": "${minecraft_version}",
+        "fastasyncworldedit": ">=7.4.5"
     }
 }

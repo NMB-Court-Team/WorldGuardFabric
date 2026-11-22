@@ -1,3 +1,5 @@
+import com.github.jengelman.gradle.plugins.shadow.tasks.ShadowJar
+import java.io.File
 import org.jetbrains.kotlin.gradle.dsl.JvmTarget
 import org.jetbrains.kotlin.gradle.tasks.KotlinCompile
 
@@ -5,6 +7,8 @@ plugins {
     kotlin("jvm") version "2.4.10"
     id("net.fabricmc.fabric-loom") version "1.19-SNAPSHOT"
     id("maven-publish")
+    // 仅用于把 squirrelid 重定位到 WorldGuard 的 profile 包（见 docs/实现计划.md §4.2）。
+    id("com.gradleup.shadow") version "9.3.2"
 }
 
 version = project.property("mod_version") as String
@@ -22,6 +26,27 @@ java {
     // If you remove this line, sources will not be generated.
     withSourcesJar()
 }
+
+// 世界编辑依赖：默认取同级仓库构建产物，可用 -PfaweJar=<path> 覆盖。
+val faweJar: File = (findProperty("faweJar") as String?)?.let(::file)
+    ?: file("../FastAsyncWorldEditFabric/build/libs/fastasyncworldeditfabric-7.4.5.jar")
+if (!faweJar.isFile) {
+    logger.warn(
+        "FAWE jar not found: {}. Compilation of WorldGuard core will fail; " +
+            "build FastAsyncWorldEditFabric first or pass -PfaweJar=<path>.",
+        faweJar.absolutePath
+    )
+}
+
+// mcpfabric 仅用于开发期测试（docs/实现计划.md §8），缺失不影响构建。
+val mcpFabricJar: File? = ((findProperty("mcpFabricJar") as String?)?.let(::file)
+    ?: file("../FastAsyncWorldEditFabric/run-client/mods/mcpfabric-0.10.0+26.2.jar"))
+    .takeIf { it.isFile }
+
+// -PquickPlayServer=<host:port>：开发客户端直接进服；不传则停在主菜单。
+val quickPlayServer = (findProperty("quickPlayServer") as String?)?.takeIf { it.isNotBlank() }
+// -PwgDebugPermissions=true：给 run 任务追加调试属性，供权限排障使用。
+val wgDebugPermissions = (findProperty("wgDebugPermissions") as String?)?.toBoolean() == true
 
 loom {
     splitEnvironmentSourceSets()
@@ -41,20 +66,61 @@ loom {
             "--width", "2880",
             "--height", "1920"
         )
+        if (quickPlayServer != null) {
+            programArguments.addAll("--quickPlayMultiplayer", quickPlayServer)
+        }
+        if (wgDebugPermissions) {
+            vmArgs("-Dworldguardfabric.debugPermissions=true")
+        }
     }
 
     runs.named("server").configure {
         runDirectory.set(file("run-server"))
+        if (wgDebugPermissions) {
+            vmArgs("-Dworldguardfabric.debugPermissions=true")
+        }
     }
 }
 
-
 repositories {
-    // Add repositories to retrieve artifacts from in here.
-    // You should only use this when depending on other mods because
-    // Loom adds the essential maven repositories to download Minecraft and libraries from automatically.
-    // See https://docs.gradle.org/current/userguide/declaring_repositories.html
-    // for more information about repositories.
+    mavenCentral()
+    // squirrelid / prtree 只在 EngineHub 仓库发布。
+    maven("https://repo.enginehub.org/libs-release/") {
+        content {
+            includeGroup("org.enginehub")
+            includeGroup("com.sk89q")
+            includeGroup("com.sk89q.lib")
+            includeGroup("org.khelekore")
+        }
+    }
+    maven("https://maven.enginehub.org/repo/") {
+        content {
+            includeGroup("org.enginehub")
+            includeGroup("com.sk89q")
+            includeGroup("com.sk89q.lib")
+            includeGroup("org.khelekore")
+        }
+    }
+}
+
+// squirrelid 重定位：core 源码 import 的是 com.sk89q.worldguard.util.profile.*（上游 shade 后的包名），
+// 而 Shadow 的重定位不作用于编译，因此先生成一个已重定位的 jar 当普通文件依赖。
+val squirrelidRelocate: Configuration = configurations.create("squirrelidRelocate") { isTransitive = false }
+
+val relocateSquirrelid = tasks.register<ShadowJar>("relocateSquirrelid") {
+    description = "Relocates squirrelid into com.sk89q.worldguard.util.profile for compile and runtime use."
+    group = "worldguard"
+    configurations = listOf(squirrelidRelocate)
+    archiveFileName.set("squirrelid-relocated.jar")
+    destinationDirectory.set(layout.buildDirectory.dir("relocated"))
+    relocate("org.enginehub.squirrelid", "com.sk89q.worldguard.util.profile")
+    mergeServiceFiles()
+    exclude("module-info.class", "META-INF/MANIFEST.MF", "META-INF/*.SF", "META-INF/*.DSA", "META-INF/*.RSA")
+}
+
+// 我们只用 Shadow 产出重定位后的 squirrelid；插件默认的 shadowJar 会把整条 MC 依赖打进去，这里禁用。
+tasks.named<ShadowJar>("shadowJar") {
+    isEnabled = false
 }
 
 dependencies {
@@ -64,7 +130,51 @@ dependencies {
     implementation("net.fabricmc:fabric-language-kotlin:${project.property("kotlin_loader_version")}")
 
     implementation("net.fabricmc.fabric-api:fabric-api:${project.property("fabric_version")}")
+
+    // WorldEdit / 旧命令框架 / YAMLProcessor / coremc 平台类的来源。
+    compileOnly(files(faweJar))
+
+    // squirrelid（已重定位）+ 上游 core 需要但 FAWE 不提供的第三方库。
+    implementation(files(relocateSquirrelid.flatMap { it.archiveFile }))
+    compileOnly("com.google.code.findbugs:jsr305:3.0.2")
+    compileOnly("org.jetbrains:annotations:24.1.0")
+
+    implementation("org.khelekore:prtree:1.5.0")
+    include("org.khelekore:prtree:1.5.0")
+    implementation("org.yaml:snakeyaml:2.0")
+    include("org.yaml:snakeyaml:2.0")
+    implementation("org.flywaydb:flyway-core:3.0")
+    include("org.flywaydb:flyway-core:3.0")
+
+    // 默认数据库方言是 PostgreSQL，驱动必须随模组分发（服务端无法自行往 mod classpath 加驱动）。
+    implementation("org.postgresql:postgresql:${property("postgresql_version")}")
+    include("org.postgresql:postgresql:${property("postgresql_version")}")
+
+    add(squirrelidRelocate.name, "org.enginehub:squirrelid:0.3.2")
 }
+
+// 把 FAWE 与 mcpfabric 复制进两个开发运行目录的 mods（run* 已被 .gitignore 排除）。
+val prepareRunMods = tasks.register("prepareRunMods") {
+    group = "worldguard"
+    description = "Copies the local FAWE and mcpfabric jars into run-client/mods and run-server/mods."
+    doLast {
+        val jars = buildList {
+            if (faweJar.isFile) add(faweJar)
+            mcpFabricJar?.let { add(it) }
+        }
+        if (jars.isEmpty()) {
+            logger.warn("No dev mods to copy: FAWE jar and mcpfabric jar are both missing.")
+        }
+        listOf("run-client", "run-server").forEach { runDir ->
+            val modsDir = layout.projectDirectory.dir("$runDir/mods").asFile
+            modsDir.mkdirs()
+            jars.forEach { jar -> jar.copyTo(File(modsDir, jar.name), overwrite = true) }
+        }
+    }
+}
+
+tasks.named("runClient") { dependsOn(prepareRunMods) }
+tasks.named("runServer") { dependsOn(prepareRunMods) }
 
 tasks.processResources {
     inputs.property("version", project.version)
@@ -99,6 +209,9 @@ tasks.jar {
     from("LICENSE") {
         rename { "${it}_${project.base.archivesName.get()}" }
     }
+    // 重定位后的 squirrelid 直接解包进主 jar，避免 dev 与生产环境的嵌套 jar 差异。
+    from(relocateSquirrelid.map { zipTree(it.archiveFile) })
+    exclude("META-INF/MANIFEST.MF", "META-INF/*.SF", "META-INF/*.DSA", "META-INF/*.RSA")
 }
 
 // configure the maven publication

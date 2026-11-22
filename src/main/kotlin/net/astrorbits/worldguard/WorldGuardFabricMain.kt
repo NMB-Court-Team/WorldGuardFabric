@@ -1,5 +1,6 @@
 package net.astrorbits.worldguard
 
+import net.astrorbits.worldguard.i18n.LocaleTranslator
 import net.fabricmc.api.ModInitializer
 import net.minecraft.resources.Identifier
 import org.slf4j.Logger
@@ -12,5 +13,7 @@ object WorldGuardFabricMain : ModInitializer {
     fun id(path: String): Identifier = Identifier.fromNamespaceAndPath(MOD_ID, path)
 
     override fun onInitialize() {
+        LocaleTranslator.ensureLoaded()
+        LOGGER.info("WorldGuardFabric initialized.")
     }
 }
