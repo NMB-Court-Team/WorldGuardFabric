@@ -21,18 +21,23 @@ package com.sk89q.worldguard.fabric;
 
 import com.sk89q.util.yaml.YAMLFormat;
 import com.sk89q.util.yaml.YAMLProcessor;
+import com.sk89q.worldedit.util.Location;
 import com.sk89q.worldedit.util.report.Unreported;
 import com.sk89q.worldedit.world.entity.EntityType;
 import com.sk89q.worldedit.world.entity.EntityTypes;
+import com.sk89q.worldguard.LocalPlayer;
 import com.sk89q.worldguard.blacklist.Blacklist;
 import com.sk89q.worldguard.blacklist.BlacklistLoggerHandler;
 import com.sk89q.worldguard.blacklist.logger.ConsoleHandler;
 import com.sk89q.worldguard.blacklist.logger.DatabaseHandler;
 import com.sk89q.worldguard.blacklist.logger.FileHandler;
+import com.sk89q.worldguard.chest.ChestProtection;
 import com.sk89q.worldguard.commands.CommandUtils;
 import com.sk89q.worldguard.config.YamlWorldConfiguration;
+import com.sk89q.worldguard.fabric.chest.FabricSignChestProtection;
 import org.yaml.snakeyaml.error.YAMLException;
 
+import javax.annotation.Nullable;
 import java.io.File;
 import java.io.FileNotFoundException;
 import java.io.IOException;
@@ -58,6 +63,10 @@ public class FabricWorldConfiguration extends YamlWorldConfiguration {
 
     @Unreported
     private final String worldName;
+
+    /** 告示牌箱子保护判定器，配置关闭时不会被调用。 */
+    @Unreported
+    private final ChestProtection chestProtection = new FabricSignChestProtection();
 
     /**
      * 构造某个世界的配置对象。
@@ -199,9 +208,6 @@ public class FabricWorldConfiguration extends YamlWorldConfiguration {
 
         signChestProtection = getBoolean("chest-protection.enable", false);
         disableSignChestProtectionCheck = getBoolean("chest-protection.disable-off-check", true);
-        if (signChestProtection) {
-            log.warning("('" + worldName + "') Sign-based chest protection is not supported yet in this port; the setting is kept but has no effect.");
-        }
 
         disableCreatureCropTrampling = getBoolean("crops.disable-creature-trampling", false);
         disablePlayerCropTrampling = getBoolean("crops.disable-player-trampling", false);
@@ -394,5 +400,81 @@ public class FabricWorldConfiguration extends YamlWorldConfiguration {
      */
     public String getWorldName() {
         return worldName;
+    }
+
+    /**
+     * 判断某个位置是否处于告示牌箱子保护范围内。
+     *
+     * <p>玩家拥有 {@code worldguard.chest-protection.override} 或
+     * {@code worldguard.override.chest-protection} 时直接放行。</p>
+     *
+     * @param block 要检查的位置（箱子或方块）
+     * @param player 触发操作的玩家，可能为 {@code null}
+     * @return 是否被保护
+     */
+    public boolean isChestProtected(Location block, @Nullable LocalPlayer player) {
+        if (!signChestProtection) {
+            return false;
+        }
+        if (player != null && (player.hasPermission("worldguard.chest-protection.override")
+                || player.hasPermission("worldguard.override.chest-protection"))) {
+            return false;
+        }
+        return chestProtection.isProtected(block, player);
+    }
+
+    /**
+     * 判断某个位置是否处于告示牌箱子保护范围内，不附带玩家。
+     *
+     * @param block 要检查的位置
+     * @return 是否被保护
+     */
+    public boolean isChestProtected(Location block) {
+        return signChestProtection && chestProtection.isProtected(block, null);
+    }
+
+    /**
+     * 判断某个位置是否禁止放置箱子（周围有别人的 {@code [Lock]} 告示牌时禁止）。
+     *
+     * @param block 要放置箱子的位置
+     * @param player 触发放置的玩家
+     * @return {@code true} 表示禁止在此放置箱子
+     */
+    public boolean isChestProtectedPlacement(Location block, LocalPlayer player) {
+        if (!signChestProtection) {
+            return false;
+        }
+        if (player.hasPermission("worldguard.chest-protection.override")
+                || player.hasPermission("worldguard.override.chest-protection")) {
+            return false;
+        }
+        return chestProtection.isProtectedPlacement(block, player);
+    }
+
+    /**
+     * 判断某个位置相邻的箱子是否被保护。
+     *
+     * @param block 要检查的位置
+     * @param player 触发操作的玩家
+     * @return 是否被保护
+     */
+    public boolean isAdjacentChestProtected(Location block, LocalPlayer player) {
+        if (!signChestProtection) {
+            return false;
+        }
+        if (player.hasPermission("worldguard.chest-protection.override")
+                || player.hasPermission("worldguard.override.chest-protection")) {
+            return false;
+        }
+        return chestProtection.isAdjacentChestProtected(block, player);
+    }
+
+    /**
+     * 取得箱子保护判定器。
+     *
+     * @return 箱子保护判定器
+     */
+    public ChestProtection getChestProtection() {
+        return chestProtection;
     }
 }

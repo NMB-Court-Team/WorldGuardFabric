@@ -7,8 +7,11 @@ import com.sk89q.worldguard.commands.GeneralCommands
 import com.sk89q.worldguard.commands.ProtectionCommands
 import com.sk89q.worldguard.commands.ToggleCommands
 import com.sk89q.worldguard.fabric.FabricWorldGuardPlatform
+import com.sk89q.worldguard.fabric.listener.BlacklistListener
 import com.sk89q.worldguard.fabric.listener.BuildPermissionListener
+import com.sk89q.worldguard.fabric.listener.ChestProtectionListener
 import com.sk89q.worldguard.fabric.listener.RegionProtectionListener
+import com.sk89q.worldguard.fabric.listener.RegionWandListener
 import net.astrorbits.worldguard.WorldGuardFabricMain
 import net.astrorbits.worldguard.command.WGCommandRoots
 import net.astrorbits.worldguard.command.WGCommandsManager
@@ -73,8 +76,8 @@ object WGBootstrap {
         ServerLifecycleEvents.SERVER_STARTED.register { server ->
             FabricWorldGuardPlatform.setServer(server)
             newPlatform.configDir = configDir
-            // 推迟到下一 tick 真正装配：WorldEdit 的注册表由其他模组在 SERVER_STARTED
-            // 里初始化，而同事件的回调顺序不由本模组决定，逐个 tick 之后才稳定可用。
+            // 推迟到下一个 END_SERVER_TICK 装配：WorldEdit 的注册表由其他模组在
+            // SERVER_STARTED 里初始化，而同事件的回调顺序不由本模组决定。
             pendingSetup = true
         }
 
@@ -100,7 +103,11 @@ object WGBootstrap {
                     WorldGuard.getInstance().setup()
                     // 监听器依赖平台已装配完成，因此只能在 setup() 之后注册。
                     BuildPermissionListener().register()
+                    // 区域棒必须排在保护监听之前：否则右键会先被规则拒绝，看不到区域列表。
+                    RegionWandListener().register()
                     RegionProtectionListener().register()
+                    ChestProtectionListener().register()
+                    BlacklistListener().register()
                     started = true
                     WorldGuardFabricMain.LOGGER.info("WorldGuard enabled.")
                 } catch (e: Throwable) {

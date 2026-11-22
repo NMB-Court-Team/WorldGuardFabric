@@ -5,17 +5,26 @@
     "compatibilityLevel": "JAVA_25",
     "mixins": [
         "BlockItemMixin",
+        "BuddingAmethystBlockMixin",
+        "CropBlockMixin",
+        "EntityMayInteractMixin",
+            "ExperienceOrbPickupMixin",
         "FireBlockMixin",
         "FlintAndSteelItemMixin",
         "FlowingFluidMixin",
         "FoodDataHungerMixin",
+        "IceBlockMixin",
+        "ItemEntityPickupMixin",
         "LavaFluidMixin",
         "LeavesBlockMixin",
         "PistonBaseBlockMixin",
+        "PlayerDropItemMixin",
         "ServerExplosionMixin",
         "ServerLevelPrecipitationMixin",
         "ServerLevelWeatherMixin",
-        "SpreadingSnowyBlockMixin"
+        "SnowLayerBlockMixin",
+        "SpreadingSnowyBlockMixin",
+        "VineBlockMixin"
     ],
     "injectors": {
         "defaultRequire": 1

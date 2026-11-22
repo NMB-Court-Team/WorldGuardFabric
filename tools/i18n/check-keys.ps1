@@ -43,12 +43,26 @@ $sourceFiles = Get-ChildItem -Recurse -File (Join-Path $Root "src") -Include *.k
     }
     return $true
 }
-$pattern = '"?(worldguard\.[a-z0-9_]+(?:\.[a-z0-9_]+)+)"?'
+
+# 本项目自有翻译键的命名空间。用白名单前缀而不是「所有 worldguard.* 字符串」，
+# 否则权限节点（worldguard.region.define、worldguard.chest-protection.override 等）
+# 与包名（worldguard.protection.flags 等）都会被误判成缺失的翻译键。
+$keyPrefixes = @(
+    'worldguard.hint.',
+    'worldguard.message.',
+    'worldguard.gui.',
+    'worldguard.weather.',
+    'worldguard.flag.value.',
+    'worldguard.flag.boolean.',
+    'worldguard.region.group.'
+)
+$escaped = ($keyPrefixes | ForEach-Object { [regex]::Escape($_) }) -join '|'
+$pattern = '"(?:' + $escaped + ')[a-z0-9_.]+"'
 $referenced = New-Object System.Collections.Generic.HashSet[string]
 foreach ($file in $sourceFiles) {
     $text = Get-Content -Raw -Encoding UTF8 $file.FullName
     foreach ($match in [regex]::Matches($text, $pattern)) {
-        [void]$referenced.Add($match.Groups[1].Value)
+        [void]$referenced.Add($match.Value.Trim('"'))
     }
 }
 

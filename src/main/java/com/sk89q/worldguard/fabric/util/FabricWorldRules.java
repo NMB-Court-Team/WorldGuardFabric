@@ -8,11 +8,14 @@ import com.sk89q.worldguard.fabric.FabricPlayer;
 import com.sk89q.worldguard.fabric.FabricWorldGuardPlatform;
 import com.sk89q.worldguard.protection.flags.Flags;
 import com.sk89q.worldguard.protection.flags.StateFlag;
+import com.sk89q.worldguard.domains.Association;
+import com.sk89q.worldguard.protection.association.Associables;
 import com.sk89q.worldguard.protection.association.RegionAssociable;
 import com.sk89q.worldguard.protection.regions.RegionQuery;
 import net.minecraft.core.BlockPos;
 import net.minecraft.network.protocol.game.ClientboundGameEventPacket;
 import net.minecraft.server.level.ServerLevel;
+import net.minecraft.world.entity.Entity;
 import net.minecraft.world.entity.player.Player;
 import net.minecraft.world.level.Level;
 import net.minecraft.world.level.saveddata.WeatherData;
@@ -165,6 +168,164 @@ public final class FabricWorldRules {
     }
 
     /**
+     * 判断是否应阻止该位置的冰融化。
+     *
+     * @param level 世界
+     * @param pos 冰所在位置
+     * @return 需要阻止时返回 {@code true}
+     */
+    public static boolean denyIceMelt(Level level, BlockPos pos) {
+        WorldConfiguration config = config(level);
+        if (config == null) {
+            return false;
+        }
+        if (config.disableIceMelting) {
+            return true;
+        }
+        return queryState(level, pos, Flags.ICE_MELT) == StateFlag.State.DENY;
+    }
+
+    /**
+     * 判断是否应阻止该位置的积雪融化。
+     *
+     * @param level 世界
+     * @param pos 雪所在位置
+     * @return 需要阻止时返回 {@code true}
+     */
+    public static boolean denySnowMelt(Level level, BlockPos pos) {
+        WorldConfiguration config = config(level);
+        if (config == null) {
+            return false;
+        }
+        if (config.disableSnowMelting) {
+            return true;
+        }
+        return queryState(level, pos, Flags.SNOW_MELT) == StateFlag.State.DENY;
+    }
+
+    /**
+     * 判断是否应阻止该位置的作物生长。
+     *
+     * @param level 世界
+     * @param pos 作物位置
+     * @return 需要阻止时返回 {@code true}
+     */
+    public static boolean denyCropGrowth(Level level, BlockPos pos) {
+        WorldConfiguration config = config(level);
+        if (config == null) {
+            return false;
+        }
+        if (config.disableCropGrowth) {
+            return true;
+        }
+        return queryState(level, pos, Flags.CROP_GROWTH) == StateFlag.State.DENY;
+    }
+
+    /**
+     * 判断是否应阻止该位置的藤蔓生长。
+     *
+     * @param level 世界
+     * @param pos 藤蔓位置
+     * @return 需要阻止时返回 {@code true}
+     */
+    public static boolean denyVineGrowth(Level level, BlockPos pos) {
+        WorldConfiguration config = config(level);
+        if (config == null) {
+            return false;
+        }
+        if (config.disableVineGrowth) {
+            return true;
+        }
+        return queryState(level, pos, Flags.VINE_GROWTH) == StateFlag.State.DENY;
+    }
+
+    /**
+     * 判断是否应阻止该位置的紫水晶生长。
+     *
+     * <p>先看全局开关 {@code disable-rock-growth}，再看区域的 {@code rock-growth} flag。</p>
+     *
+     * @param level 世界
+     * @param pos 紫水晶块位置
+     * @return 需要阻止时返回 {@code true}
+     */
+    public static boolean denyRockGrowth(Level level, BlockPos pos) {
+        WorldConfiguration config = config(level);
+        if (config == null) {
+            return false;
+        }
+        if (config.disableRockGrowth) {
+            return true;
+        }
+        return queryState(level, pos, Flags.ROCK_GROWTH) == StateFlag.State.DENY;
+    }
+
+    /**
+     * 判断是否应阻止玩家拾取地面物品。
+     *
+     * @param level 世界
+     * @param player 拾取者
+     * @param pos 物品位置
+     * @return 需要阻止时返回 {@code true}
+     */
+    public static boolean denyItemPickup(ServerLevel level, Player player, BlockPos pos) {
+        return !testStateAtPlayer(level, player, pos, Flags.ITEM_PICKUP);
+    }
+
+    /**
+     * 判断是否应阻止玩家拾取经验球。
+     *
+     * @param level 世界
+     * @param player 拾取者
+     * @param pos 经验球位置
+     * @return 需要阻止时返回 {@code true}
+     */
+    public static boolean denyExpPickup(ServerLevel level, Player player, BlockPos pos) {
+        return !testStateAtPlayer(level, player, pos, Flags.EXP_DROPS);
+    }
+
+    /**
+     * 判断是否应阻止玩家丢弃物品。
+     *
+     * @param level 世界
+     * @param player 丢弃者
+     * @return 需要阻止时返回 {@code true}
+     */
+    public static boolean denyItemDrop(ServerLevel level, Player player) {
+        return !testStateAtPlayer(level, player, player.blockPosition(), Flags.ITEM_DROP);
+    }
+
+    /**
+     * 判断是否应阻止实体改动方块，对应上游的 {@code EntityChangeBlockEvent}。
+     *
+     * <p>26.2 没有对应的独立事件，这里挂在 {@code Entity#mayInteract} 上。该钩子的
+     * 调用点有限：经 {@code Projectile#mayInteract} 转发的 TNT、营火、紫颂花、饰纹陶罐与
+     * 滴水石，以及着火实体在炼药锅、细雪里灭火；末影人搬方块、凋灵破坏方块等专用逻辑
+     * 不经过它。</p>
+     *
+     * @param entity 发起改动的实体
+     * @param level 世界
+     * @param pos 目标方块位置
+     * @return 需要阻止时返回 {@code true}
+     */
+    public static boolean denyBlockModify(Entity entity, ServerLevel level, BlockPos pos) {
+        if (config(level) == null) {
+            return false;
+        }
+        RegionQuery query = query();
+        if (query == null) {
+            return false;
+        }
+        try {
+            RegionAssociable associable = entity instanceof net.minecraft.server.level.ServerPlayer serverPlayer
+                    ? FabricPlayer.wrap(serverPlayer)
+                    : Associables.constant(Association.NON_MEMBER);
+            return !query.testBuild(location(level, pos), associable, Flags.BUILD, Flags.BLOCK_PLACE);
+        } catch (RuntimeException e) {
+            return false;
+        }
+    }
+
+    /**
      * 判断是否应阻止该玩家的饥饿消耗。
      *
      * @param level 世界
@@ -240,6 +401,22 @@ public final class FabricWorldRules {
                     ClientboundGameEventPacket.THUNDER_LEVEL_CHANGE, level.getThunderLevel(1.0F)), level.dimension());
         }
         return true;
+    }
+
+    private static boolean testStateAtPlayer(ServerLevel level, Player player, BlockPos pos, StateFlag flag) {
+        RegionQuery query = query();
+        if (query == null) {
+            return true;
+        }
+        try {
+            if (!(player instanceof net.minecraft.server.level.ServerPlayer serverPlayer)) {
+                return true;
+            }
+            LocalPlayer localPlayer = FabricPlayer.wrap(serverPlayer);
+            return query.testState(location(level, pos), localPlayer, flag);
+        } catch (RuntimeException e) {
+            return true;
+        }
     }
 
     private static WorldConfiguration config(Level level) {

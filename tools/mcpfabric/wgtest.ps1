@@ -8,6 +8,7 @@
 #   powershell -NoProfile -File tools/mcpfabric/wgtest.ps1 -T3              # T3 保护矩阵（build/权限节点/伤害/箱子/爆炸/活塞/FAWE 守卫）
 #   powershell -NoProfile -File tools/mcpfabric/wgtest.ps1 -T3w             # T3 世界规则（火焰/液体/天气/落叶/草）
 #   powershell -NoProfile -File tools/mcpfabric/wgtest.ps1 -T3s             # T3 会话（entry/exit/greeting/farewell/notify/会话 flag）
+#   powershell -NoProfile -File tools/mcpfabric/wgtest.ps1 -T4              # T4 杂项（黑名单/箱子/区域棒/根命令与 /wg 杂项/补全输出）
 #   powershell -NoProfile -File tools/mcpfabric/wgtest.ps1 -Role Server -Cmd "/wg version"
 # 约定：Server 桥走 command.run（假控制台），Client 桥走 chat.send（真实玩家身份）。
 # 前置：服务端与客户端都已在运行，客户端玩家已 op 到权限等级 2。
@@ -24,7 +25,8 @@ param(
     [switch]$T2x,
     [switch]$T3,
     [switch]$T3w,
-    [switch]$T3s
+    [switch]$T3s,
+    [switch]$T4
 )
 
 $ErrorActionPreference = "Stop"
@@ -359,9 +361,16 @@ function Invoke-T1x {
     Me-Command "/regions info __global__"
     Assert (Wait-Chat -Pattern "Region: __global__" -TailCount 6) "T1x.1 /regions 别名可用"
 
-    Write-Host "== T1x.2 调试命令占位 =="
+    Write-Host "== T1x.2 调试命令 =="
+    WgCmd -Command "tp DevPlayer 400 64 400" | Out-Null
+    Set-Block -X 400 -Y 64 -Z 402 -Id "minecraft:stone"
+    Rpc -Method "control.lookAt" -Params @{ x = 400.5; y = 64.5; z = 402.5 } -Role "Client" | Out-Null
+    Start-Sleep -Milliseconds 600
+    $debugMarker = New-ChatMarker
+    Send-ChatMarker -Marker $debugMarker
     Me-Command "/wg debug testbreak DevPlayer"
-    Assert (Wait-Chat -Pattern "Debug event commands are not available on the Fabric platform yet\." -TailCount 6) "T1x.2 /wg debug testbreak 报告 P4 占位"
+    Assert (Wait-ChatAfterMarker -Marker $debugMarker -Pattern "Testing BLOCK BREAK") "T1x.2 /wg debug testbreak 执行一次破坏测试"
+    WgCmd -Command "setblock 400 64 402 minecraft:air" | Out-Null
 
     Write-Host "== T1x.3 值含空格 =="
     Me-Command "/rg flag __global__ greeting hello world"
@@ -665,6 +674,9 @@ function Invoke-T3 {
 
     # 创造模式的瞬间破坏能稳定触发 PlayerBlockBreakEvents；生存模式的 instant 破坏不会真正发包。
     WgCmd -Command "gamemode creative DevPlayer" | Out-Null
+    # 清空主手：皮革是区域棒，会让右键走区域棒逻辑而不是被测交互。
+    WgCmd -Command "item replace entity DevPlayer hotbar.0 with minecraft:air" | Out-Null
+    [void](Rpc -Method "inventory.selectHotbar" -Params @{ slot = 0 } -Role "Client")
     Start-Sleep -Milliseconds 600
 
     Write-Host "== T3 准备：清理场地并重建 wgt3 =="
@@ -1323,6 +1335,149 @@ function Invoke-T3s {
     Start-Sleep -Milliseconds 500
 }
 
+function Get-BlacklistPath {
+    return (Join-Path $Root "run-server/config/worldguard/worlds/world/blacklist.txt")
+}
+
+function Set-BlacklistText {
+    param([string]$Text)
+    [System.IO.File]::WriteAllText((Get-BlacklistPath), $Text, (New-Object System.Text.UTF8Encoding($false)))
+}
+
+function Invoke-T4 {
+    if (-not (Require-PlayerOnline "T4")) { return }
+    Reset-TestState
+    Ensure-PlayerRespawned
+    Protect-TestPlayer
+
+    Write-Host "== T4.0 准备场地与区域 =="
+    WgCmd -Command "rg remove -w world wgt12" | Out-Null
+    WgCmd -Command "item replace entity DevPlayer hotbar.0 with minecraft:air" | Out-Null
+    WgCmd -Command "forceload add 496 496 516 516" | Out-Null
+    WgCmd -Command "fill 496 63 496 516 63 516 minecraft:stone" | Out-Null
+    WgCmd -Command "fill 496 64 496 516 70 516 minecraft:air" | Out-Null
+    WgCmd -Command "gamemode creative DevPlayer" | Out-Null
+    # 清空主手：皮革是区域棒，会让右键走区域棒逻辑而不是被测交互。
+    WgCmd -Command "item replace entity DevPlayer hotbar.0 with minecraft:air" | Out-Null
+    [void](Rpc -Method "inventory.selectHotbar" -Params @{ slot = 0 } -Role "Client")
+    New-RegionFromSelection -MinX 500 -MinZ 500 -MaxX 510 -MaxZ 510 -Id "wgt12" -ExpandVertically -Fixed
+    Assert (Wait-Chat -Pattern "A new region has been made named 'wgt12'" -TailCount 6) "T4.0 建立 wgt12"
+    Me-Command "/rg addmember wgt12 DevPlayer"
+    Assert (Wait-Chat -Pattern "updated with new members" -TailCount 6) "T4.0 加入成员"
+    Ensure-BypassOff -X 503 -Y 64 -Z 503 | Out-Null
+    Teleport-Player -X 505 -Y 64 -Z 505
+
+    Write-Host "== T4.1 黑名单拦截破坏 =="
+    $blacklistPath = Get-BlacklistPath
+    $originalBlacklist = if (Test-Path $blacklistPath) { [System.IO.File]::ReadAllText($blacklistPath) } else { "" }
+    # 先确认没有规则时能正常破坏，避免把「够不到方块」误判成黑名单生效。
+    Set-Block -X 505 -Y 64 -Z 505 -Id "minecraft:stone"
+    Break-BlockInstant -X 505 -Y 64 -Z 505
+    Assert (Wait-Block -X 505 -Y 64 -Z 505 -Expected "minecraft:air") "T4.1 对照：无规则时可以破坏"
+    Set-BlacklistText "[stone]`non-break=deny,tell`n"
+    WgCmd -Command "wg reload" | Out-Null
+    Start-Sleep -Seconds 2
+    Set-Block -X 505 -Y 64 -Z 505 -Id "minecraft:stone"
+    $marker = New-ChatMarker
+    Send-ChatMarker -Marker $marker
+    Break-BlockInstant -X 505 -Y 64 -Z 505
+    Assert (Wait-ChatAfterMarker -Marker $marker -Pattern "not allowed to") "T4.1 黑名单拒绝破坏并提示"
+    Assert (Wait-Block -X 505 -Y 64 -Z 505 -Expected "minecraft:stone") "T4.1 黑名单命中后方块保留"
+    Set-BlacklistText $originalBlacklist
+    WgCmd -Command "wg reload" | Out-Null
+    Start-Sleep -Seconds 2
+
+    Write-Host "== T4.2 告示牌箱子保护 =="
+    $configPath = Get-WorldConfigPath
+    $originalConfig = [System.IO.File]::ReadAllText($configPath)
+    Set-WorldConfigText (($originalConfig.TrimEnd()) + "`n`nchest-protection:`n    enable: true`n")
+    WgCmd -Command "wg reload" | Out-Null
+    Start-Sleep -Seconds 2
+    # 清空主手：区域棒（皮革）会先于箱子保护拦截右键，导致测不到箱子提示。
+    WgCmd -Command "item replace entity DevPlayer hotbar.0 with minecraft:air" | Out-Null
+    [void](Rpc -Method "inventory.selectHotbar" -Params @{ slot = 0 } -Role "Client")
+    WgCmd -Command "setblock 505 65 502 minecraft:chest" | Out-Null
+    # 告示牌放在箱子正下方，锁给另一个人，当前玩家打开时应被拒绝。
+    $signCommand = "setblock 505 64 502 minecraft:oak_sign{front_text:{messages:['[Lock]','SomeoneElse','','']}}"
+    WgCmd -Command $signCommand | Out-Null
+    Start-Sleep -Milliseconds 500
+    Teleport-Player -X 505 -Y 64 -Z 505
+    # OP 持有 worldguard.chest-protection.override 会直接放行，这里临时降权验证非管理员路径。
+    WgCmd -Command "deop DevPlayer" | Out-Null
+    Start-Sleep -Seconds 1
+    $marker = New-ChatMarker
+    Send-ChatMarker -Marker $marker
+    Use-Block -X 505 -Y 65 -Z 502 -Face "up"
+    Assert (Wait-ChatAfterMarker -Marker $marker -Pattern "This chest is protected") "T4.2 告示牌锁定的箱子被拒绝打开"
+    WgCmd -Command "op DevPlayer" | Out-Null
+    Start-Sleep -Seconds 1
+    Set-WorldConfigText $originalConfig
+    WgCmd -Command "wg reload" | Out-Null
+    Start-Sleep -Seconds 2
+
+    Write-Host "== T4.3 区域棒 =="
+    Teleport-Player -X 505 -Y 64 -Z 505
+    WgCmd -Command "item replace entity DevPlayer hotbar.0 with minecraft:leather" | Out-Null
+    [void](Rpc -Method "inventory.selectHotbar" -Params @{ slot = 0 } -Role "Client")
+    Start-Sleep -Milliseconds 400
+    $marker = New-ChatMarker
+    Send-ChatMarker -Marker $marker
+    Use-Block -X 505 -Y 64 -Z 504 -Face "up"
+    Assert (Wait-ChatAfterMarker -Marker $marker -Pattern "Can you build\?") "T4.3 区域棒显示可建造状态"
+
+    Write-Host "== T4.4 /wg 杂项命令 =="
+    $marker = New-ChatMarker
+    Send-ChatMarker -Marker $marker
+    WgCmd -Command "god DevPlayer" | Out-Null
+    Assert (Wait-ChatAfterMarker -Marker $marker -Pattern "God enabled by") "T4.4 god 生效"
+    $marker = New-ChatMarker
+    Send-ChatMarker -Marker $marker
+    WgCmd -Command "ungod DevPlayer" | Out-Null
+    Assert (Wait-ChatAfterMarker -Marker $marker -Pattern "God disabled by") "T4.4 ungod 生效"
+    $marker = New-ChatMarker
+    Send-ChatMarker -Marker $marker
+    WgCmd -Command "heal DevPlayer" | Out-Null
+    Assert (Wait-ChatAfterMarker -Marker $marker -Pattern "Healed by") "T4.4 heal 生效"
+    $flush = WgCmd -Command "wg flushstates"
+    Assert (((@($flush.result.output)) -join "`n") -match "Cleared all states") "T4.4 flushstates 清空会话状态"
+    $running = WgCmd -Command "wg running"
+    Assert (((@($running.result.output)) -join "`n") -match "no running tasks") "T4.4 running 列出空任务队列"
+
+    Write-Host "== T4.6 /wgdebug suggest 输出格式 =="
+    $suggest = WgCmd -Command "/wgdebug suggest rg |"
+    $joined = (@($suggest.result.output) -join "`n")
+    Assert ($joined -match "CTX awaiting=") "T4.6 suggest 输出 CTX 行"
+    Assert ($joined -match "CAND ") "T4.6 suggest 输出 CAND 行"
+    Assert ($joined -notmatch "worldguard\.hint") "T4.6 suggest 不含裸翻译键"
+
+    Write-Host "== T4.5 语言回落 =="
+    $marker = New-ChatMarker
+    Send-ChatMarker -Marker $marker
+    Me-Command "/wg version"
+    [void](Wait-ChatAfterMarker -Marker $marker -Pattern "WorldGuard")
+    $versionJoined = (@(Get-Chat -Limit 12) | ForEach-Object { $_.data.text }) -join "`n"
+    Assert ($versionJoined -match "WorldGuard \(unknown\)") "T4.5 版本消息为英文且无裸翻译键"
+    Assert ($versionJoined -notmatch "worldguard\.(hint|message|flag)") "T4.5 未输出裸翻译键"
+
+    Write-Host "== T4.7 翻译键自检 =="
+    $checkScript = Join-Path $Root "tools\i18n\check-keys.ps1"
+    & powershell -NoProfile -ExecutionPolicy Bypass -File $checkScript | Out-Null
+    Assert ($LASTEXITCODE -eq 0) "T4.7 check-keys.ps1 通过"
+
+    Write-Host "== T4 清理 =="
+    WgCmd -Command "ungod DevPlayer" | Out-Null
+    WgCmd -Command "rg remove -w world wgt12" | Out-Null
+    WgCmd -Command "item replace entity DevPlayer hotbar.0 with minecraft:air" | Out-Null
+    WgCmd -Command "gamemode survival DevPlayer" | Out-Null
+    WgCmd -Command "heal DevPlayer" | Out-Null
+    Clear-Box -X1 496 -Y1 64 -Z1 496 -X2 516 -Y2 70 -Z2 516
+    Clear-Box -X1 496 -Y1 63 -Z1 496 -X2 516 -Y2 63 -Z2 516
+    WgCmd -Command "setblock 505 65 502 minecraft:air" | Out-Null
+    WgCmd -Command "setblock 505 64 502 minecraft:air" | Out-Null
+    Teleport-Player -X 400 -Y 64 -Z 400
+    Start-Sleep -Milliseconds 500
+}
+
 if ($T2x) {
     Invoke-T2x
     Report-Result "T2x"
@@ -1341,6 +1496,12 @@ if ($T3w) {
     exit 0
 }
 
+if ($T4) {
+    Invoke-T4
+    Report-Result "T4"
+    exit 0
+}
+
 if ($T3s) {
     Invoke-T3s
     Report-Result "T3s"
@@ -1356,4 +1517,4 @@ if ($Cmd) {
     exit 0
 }
 
-Write-Host "Nothing to do. Pass -T0, -T1, -T2, -T1x, -T2x, -T3, -T3w, -T3s or -Cmd <command>."
+Write-Host "Nothing to do. Pass -T0, -T1, -T2, -T1x, -T2x, -T3, -T3w, -T3s, -T4 or -Cmd <command>."
