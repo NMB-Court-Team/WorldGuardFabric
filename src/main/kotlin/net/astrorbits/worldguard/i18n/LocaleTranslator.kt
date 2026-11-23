@@ -13,7 +13,8 @@ import java.util.concurrent.ConcurrentHashMap
  * 服务端就地取词的翻译器。
  *
  * 语言文件随模组 jar 打包（`assets/worldguardfabric/lang/<locale>.json`），由服务端自行读取并按玩家语言渲染成
- * 普通文本组件，因此未安装本模组的客户端也能看到正确文案。现阶段只提供 `en_us`，其它语言回落 `en_us`。
+ * 普通文本组件，因此未安装本模组的客户端也能看到正确文案。当前提供 `en_us` 与 `zh_cn`，未提供对应文件的
+ * 语言统一回落到 `en_us`。
  */
 object LocaleTranslator {
     /** 默认语言，也是所有回落链的终点。 */
@@ -50,7 +51,7 @@ object LocaleTranslator {
     }
 
     /**
-     * 读取玩家语言；控制台玩家信息缺失时使用配置的默认语言。
+     * 读取玩家客户端语言并归一化为受支持的语言；语言字段为空时回落到 [DEFAULT_LOCALE]。
      */
     fun localeOf(player: ServerPlayer): String = normalize(player.clientInformation().language)
 

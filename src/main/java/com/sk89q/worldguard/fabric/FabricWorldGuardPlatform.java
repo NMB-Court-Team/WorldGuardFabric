@@ -24,6 +24,7 @@ import com.sk89q.worldedit.coremc.CoreMcPermissionsProvider;
 import com.sk89q.worldedit.coremc.internal.CoreMcPlatform;
 import com.sk89q.worldedit.extension.platform.Capability;
 import com.sk89q.worldedit.fabric.FabricAdapter;
+import com.sk89q.worldedit.math.BlockVector3;
 import com.sk89q.worldedit.util.formatting.text.TextComponent;
 import com.sk89q.worldedit.util.report.ReportList;
 import com.sk89q.worldedit.world.World;
@@ -36,6 +37,8 @@ import com.sk89q.worldguard.internal.platform.DebugHandler;
 import com.sk89q.worldguard.internal.platform.StringMatcher;
 import com.sk89q.worldguard.internal.platform.WorldGuardPlatform;
 import com.sk89q.worldguard.protection.flags.FlagContext;
+import com.sk89q.worldguard.protection.regions.ProtectedCuboidRegion;
+import com.sk89q.worldguard.protection.regions.ProtectedRegion;
 import com.sk89q.worldguard.protection.regions.RegionContainer;
 import com.sk89q.worldguard.session.SessionManager;
 import com.sk89q.worldguard.util.profile.cache.ProfileCache;
@@ -44,9 +47,12 @@ import com.sk89q.worldguard.util.profile.resolver.CombinedProfileService;
 import com.sk89q.worldguard.util.profile.resolver.HttpRepositoryService;
 import com.sk89q.worldguard.util.profile.resolver.ProfileService;
 import net.fabricmc.loader.api.FabricLoader;
+import net.minecraft.core.BlockPos;
 import net.minecraft.server.MinecraftServer;
+import net.minecraft.server.dedicated.DedicatedServer;
 import net.minecraft.server.level.ServerLevel;
 import net.minecraft.server.level.ServerPlayer;
+import net.minecraft.world.level.storage.LevelData;
 
 import java.nio.file.Path;
 import java.util.logging.Level;
@@ -313,8 +319,60 @@ public class FabricWorldGuardPlatform implements WorldGuardPlatform {
     }
 
     @Override
+    public ProtectedRegion getSpawnProtection(World world) {
+        MinecraftServer current = currentServer();
+        if (current == null) {
+            return null;
+        }
+
+        ServerLevel level = toNativeWorld(world);
+        if (level == null) {
+            return null;
+        }
+
+        // 与原版一致：只有出生点所在维度受保护，其它维度（下界、末地）没有出生点保护。
+        LevelData.RespawnData respawnData = current.getRespawnData();
+        if (!level.dimension().equals(respawnData.dimension())) {
+            return null;
+        }
+
+        int radius = getSpawnProtectionRadius(current);
+        if (radius <= 0) {
+            return null;
+        }
+
+        // 原版按水平切比雪夫距离判定，因此几何上用"整根世界高度 + 水平方形"表示。
+        BlockPos spawnPos = respawnData.pos();
+        int minY = world.getMinY();
+        int maxY = world.getMaxY();
+        BlockVector3 min = BlockVector3.at(spawnPos.getX() - radius, minY, spawnPos.getZ() - radius);
+        BlockVector3 max = BlockVector3.at(spawnPos.getX() + radius, maxY, spawnPos.getZ() + radius);
+
+        // 这个区域只用于 /rg define 时的重叠提示，不注册进 RegionManager。
+        return new ProtectedCuboidRegion("__spawn_protection__", min, max);
+    }
+
+    /**
+     * 读取原版出生点保护半径。
+     *
+     * <p>与原版 {@code DedicatedServer#isUnderSpawnProtection} 一致，半径来自
+     * {@code server.properties} 的 {@code spawn-protection}（默认 16）；集成的本地服务端
+     * 没有该配置项，因此按 0 处理（等同于无保护）。</p>
+     *
+     * @param current 当前服务端
+     * @return 保护半径，没有保护时为 0
+     */
+    private static int getSpawnProtectionRadius(MinecraftServer current) {
+        if (current instanceof DedicatedServer dedicatedServer) {
+            return dedicatedServer.spawnProtectionRadius();
+        }
+        return 0;
+    }
+
+    @Override
     public void addPlatformReports(ReportList report) {
-        // 平台报告在 P6 补充；当前 /wg report 不在 P1 范围内。
+        // `/wg report`、`/wg profile` 按项目决定不实现，平台段保持为空；
+        // 上游命令入口仍随 core 的 WorldGuardCommands 注册，因此保留这个空实现而不是删掉方法。
     }
 
     @Override

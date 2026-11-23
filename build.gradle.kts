@@ -150,6 +150,11 @@ dependencies {
     implementation("org.postgresql:postgresql:${property("postgresql_version")}")
     include("org.postgresql:postgresql:${property("postgresql_version")}")
 
+    // squirrelid 的 ProfileCache 用 sqlite-jdbc 把 UUID 缓存落盘（config/worldguard/cache/profiles.sqlite）；
+    // 驱动缺失时 core 只打一条英文警告并回落内存缓存，因此必须随模组分发。
+    implementation("org.xerial:sqlite-jdbc:${property("sqlite_version")}")
+    include("org.xerial:sqlite-jdbc:${property("sqlite_version")}")
+
     // squirrelid 的 HttpRequest 用 org.json.simple 解析 Mojang 响应，上游靠 Paper 提供，这里自行打包。
     implementation("com.googlecode.json-simple:json-simple:1.1.1")
     include("com.googlecode.json-simple:json-simple:1.1.1")

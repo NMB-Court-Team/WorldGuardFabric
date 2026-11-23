@@ -29,6 +29,7 @@ import com.sk89q.worldedit.world.weather.WeatherType;
 import com.sk89q.worldedit.world.weather.WeatherTypes;
 import com.sk89q.worldguard.LocalPlayer;
 import com.sk89q.worldguard.WorldGuard;
+import net.astrorbits.worldguard.i18n.CoreMessageLocalizer;
 import net.minecraft.core.Holder;
 import net.minecraft.core.Registry;
 import net.minecraft.core.registries.Registries;
@@ -92,6 +93,49 @@ public class FabricPlayer extends CoreMcPlayer implements LocalPlayer {
      */
     public static FabricPlayer wrap(ServerPlayer player) {
         return new FabricPlayer(FabricWorldGuardPlatform.requireWePlatform(), player);
+    }
+
+    /**
+     * 以玩家界面语言输出一条普通消息。
+     *
+     * <p>core 的命令实现直接拼接英文句子，这里在发送前交给
+     * {@link CoreMessageLocalizer} 按玩家语言替换；未命中规则时原样发送。</p>
+     *
+     * @param message 原始消息
+     */
+    @Override
+    public void print(String message) {
+        String localized = CoreMessageLocalizer.localize(getLocale().toString(), message);
+        super.print(localized != null ? localized : message);
+    }
+
+    /**
+     * 以玩家界面语言输出一条错误消息。
+     *
+     * <p>命令失败时由 {@code WGCommandRunner} 或 core 的异常转换器调用，处理方式与
+     * {@link #print(String)} 一致。</p>
+     *
+     * @param message 原始消息
+     */
+    @Override
+    public void printError(String message) {
+        String localized = CoreMessageLocalizer.localize(getLocale().toString(), message);
+        super.printError(localized != null ? localized : message);
+    }
+
+    /**
+     * 以玩家界面语言输出一条文本组件消息。
+     *
+     * <p>只有不带子组件、交互事件的单文本组件参与替换，带颜色分片或 {@code hover}/{@code click} 的
+     * 复合输出（{@code /rg info}、{@code /rg flags} 等）原样发送。</p>
+     *
+     * @param message 原始组件
+     */
+    @Override
+    public void print(com.sk89q.worldedit.util.formatting.text.Component message) {
+        com.sk89q.worldedit.util.formatting.text.Component localized =
+                CoreMessageLocalizer.localizeComponent(getLocale().toString(), message);
+        super.print(localized != null ? localized : message);
     }
 
     @Override

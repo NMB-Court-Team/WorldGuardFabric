@@ -146,11 +146,13 @@ class RegionUpdater {
 
         closer = Closer.create();
         try {
+            // id 交给列默认值：MySQL 的 AUTO_INCREMENT 与 PostgreSQL 的 BIGSERIAL 都会自动生成；
+            // 显式写 null 依赖方言对自增列的特殊处理，PostgreSQL 会直接按 NOT NULL 校验失败（SQLState 23502）。
             PreparedStatement stmt = closer.register(conn.prepareStatement(
                     "INSERT INTO " + config.getTablePrefix() + "region_flag " +
-                    "(id, region_id, world_id, flag, value) " +
+                    "(region_id, world_id, flag, value) " +
                     "VALUES " +
-                    "(null, ?, " + worldId + ", ?, ?)"));
+                    "(?, " + worldId + ", ?, ?)"));
 
             StatementBatch batch = new StatementBatch(stmt, StatementBatch.MAX_BATCH_SIZE);
 
