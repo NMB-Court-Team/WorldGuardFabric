@@ -17,6 +17,7 @@ import com.sk89q.worldguard.protection.flags.StateFlag
 import com.sk89q.worldguard.protection.regions.ProtectedRegion
 import net.astrorbits.worldguard.WorldGuardFabricMain
 import net.fabricmc.fabric.api.networking.v1.ServerPlayNetworking
+import net.minecraft.server.MinecraftServer
 import net.minecraft.server.level.ServerPlayer
 
 /**
@@ -68,6 +69,7 @@ object RegionListServer {
         val blockPos = player.blockPosition()
 
         val regions = ArrayList<RegionView>()
+        val server = player.level().server
         for (region in manager.regions.values) {
             if (regions.size >= RegionListS2C.MAX_REGIONS) {
                 break
@@ -75,7 +77,7 @@ object RegionListServer {
             if (!listAll && !isVisible(region, playerName, playerId, blockPos.x, blockPos.y, blockPos.z)) {
                 continue
             }
-            regions += toView(region, model)
+            regions += toView(region, model, server)
         }
         regions.sortBy { it.id }
 
@@ -133,7 +135,7 @@ object RegionListServer {
                 z >= region.minimumPoint.z && z <= region.maximumPoint.z)
     }
 
-    private fun toView(region: ProtectedRegion, model: RegionPermissionModel): RegionView {
+    private fun toView(region: ProtectedRegion, model: RegionPermissionModel, server: MinecraftServer): RegionView {
         val owners = region.owners
         val members = region.members
         val flags = region.flags.map { (flag, value) ->
@@ -154,14 +156,32 @@ object RegionListServer {
             owners = owners.size(),
             members = members.size(),
             managed = runCatching { model.mayRedefine(region) }.getOrDefault(false),
-            ownerNames = namesOf(owners),
-            memberNames = namesOf(members),
+            ownerNames = namesOf(owners, server),
+            memberNames = namesOf(members, server),
             flags = flags,
         )
     }
 
-    private fun namesOf(domain: DefaultDomain): List<String> =
-        domain.players.toList().sorted().take(64)
+    /**
+     * 把域里的成员转成可读名字。
+     *
+     * `addmember`/`addowner` 解析出的条目只记 UUID（`unique-ids`），名字集合通常为空，
+     * 因此这里先取显式名字，再逐个 UUID 查在线玩家、profile 缓存，最后退回 UUID 前 8 位。
+     */
+    private fun namesOf(domain: DefaultDomain, server: MinecraftServer): List<String> {
+        val names = LinkedHashSet<String>()
+        names += domain.players
+        for (id in domain.uniqueIds) {
+            val online = server.playerList.getPlayer(id)?.gameProfile?.name
+            if (online != null) {
+                names += online
+                continue
+            }
+            val cached = runCatching { WorldGuard.getInstance().profileCache?.getIfPresent(id)?.name }.getOrNull()
+            names += cached ?: id.toString().take(8)
+        }
+        return names.sorted().take(64)
+    }
 
     private fun displayValue(flag: Flag<*>, value: Any?): String {
         if (value == null) {

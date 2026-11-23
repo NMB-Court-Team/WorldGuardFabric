@@ -150,6 +150,10 @@ dependencies {
     implementation("org.postgresql:postgresql:${property("postgresql_version")}")
     include("org.postgresql:postgresql:${property("postgresql_version")}")
 
+    // squirrelid 的 HttpRequest 用 org.json.simple 解析 Mojang 响应，上游靠 Paper 提供，这里自行打包。
+    implementation("com.googlecode.json-simple:json-simple:1.1.1")
+    include("com.googlecode.json-simple:json-simple:1.1.1")
+
     add(squirrelidRelocate.name, "org.enginehub:squirrelid:0.3.2")
 }
 

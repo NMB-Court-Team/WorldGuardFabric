@@ -16,6 +16,7 @@ object WorldGuardFabricMain : ModInitializer {
     fun id(path: String): Identifier = Identifier.fromNamespaceAndPath(MOD_ID, path)
 
     override fun onInitialize() {
+        JulToSlf4jBridge.install()
         LocaleTranslator.ensureLoaded()
         RegionListPayloads.register()
         RegionListServer.register()

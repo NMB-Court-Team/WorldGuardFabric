@@ -2,6 +2,7 @@ package net.astrorbits.worldguard.client
 
 import net.astrorbits.worldguard.network.RegionListRequestC2S
 import net.astrorbits.worldguard.network.RegionListS2C
+import net.astrorbits.worldguard.client.gui.RegionDataListener
 import net.astrorbits.worldguard.client.gui.RegionListScreen
 import net.fabricmc.fabric.api.client.command.v2.ClientCommands
 import net.fabricmc.fabric.api.client.command.v2.ClientCommandRegistrationCallback
@@ -62,7 +63,7 @@ object RegionGuiClient {
         ClientPlayNetworking.registerGlobalReceiver(RegionListS2C.TYPE) { payload, context ->
             context.client().execute {
                 data = payload
-                (context.client().gui.screen() as? RegionListScreen)?.onDataReceived(payload)
+                (context.client().gui.screen() as? RegionDataListener)?.onRegionData(payload)
             }
         }
     }

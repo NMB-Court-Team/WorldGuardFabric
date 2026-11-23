@@ -50,6 +50,10 @@ object FabricEventRegistrar {
      */
     private fun registerBlockBreak() {
         PlayerBlockBreakEvents.BEFORE.register { world, player, pos, state, _ ->
+            // 同一批回调在客户端也会触发（客户端要预测破坏结果），这里只处理服务端世界。
+            if (world.isClientSide) {
+                return@register true
+            }
             try {
                 val weWorld = FabricWorlds.of(world) ?: return@register true
                 val block = BlockRef(weWorld, BlockVector3.at(pos.x, pos.y, pos.z), blockTypeOf(state))
@@ -68,7 +72,10 @@ object FabricEventRegistrar {
      * 方块放置走单独的 Mixin，因此这里不处理放置判定，避免一次右键被判定两次。
      */
     private fun registerUseBlock() {
-        UseBlockCallback.EVENT.register { player, world, hand, hit ->
+        UseBlockCallback.EVENT.register { player, world, _, hit ->
+            if (world.isClientSide) {
+                return@register InteractionResult.PASS
+            }
             try {
                 val weWorld = FabricWorlds.of(world) ?: return@register InteractionResult.PASS
                 val block = BlockRef(
@@ -90,6 +97,9 @@ object FabricEventRegistrar {
      */
     private fun registerUseEntity() {
         UseEntityCallback.EVENT.register { player, _, _, entity, _ ->
+            if (player.level().isClientSide) {
+                return@register InteractionResult.PASS
+            }
             try {
                 val event = UseEntityEvent(Cause.create(player), entity)
                 if (WGEventBus.fire(event).isCancelled) InteractionResult.FAIL else InteractionResult.PASS
