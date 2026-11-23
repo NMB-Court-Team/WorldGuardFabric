@@ -596,26 +596,34 @@ public final class RegionCommands extends RegionCommandsBase {
         // Set the flag value if a value was set
         if (value != null) {
             // Set the flag if [value] was given even if [-g group] was given as well
+            Object parsedValue;
             try {
-                value = setFlag(existing, foundFlag, sender, value).toString();
+                parsedValue = setFlag(existing, foundFlag, sender, value);
             } catch (InvalidFlagFormat e) {
                 throw new CommandException(e.getMessage());
             }
 
-            if (!args.hasFlag('h')) {
-                sender.print("Region flag " + foundFlag.getName() + " set on '" + regionId + "' to '" + value + "'.");
+            // 状态标志的 none 会解析成 null，此时按"清除标志"处理；直接对 null 调用
+            // toString() 会抛空指针（上游同形缺陷），且用户本意就是取消该标志。
+            if (parsedValue == null) {
+                clearFlag(existing, foundFlag);
+                groupValue = null;
+
+                if (!args.hasFlag('h')) {
+                    sender.print("Region flag " + foundFlag.getName() + " removed from '" + regionId + "'. (Any -g(roups) were also removed.)");
+                }
+            } else {
+                value = parsedValue.toString();
+
+                if (!args.hasFlag('h')) {
+                    sender.print("Region flag " + foundFlag.getName() + " set on '" + regionId + "' to '" + value + "'.");
+                }
             }
 
         // No value? Clear the flag, if -g isn't specified
         } else if (!args.hasFlag('g')) {
             // Clear the flag only if neither [value] nor [-g group] was given
-            existing.setFlag(foundFlag, null);
-
-            // Also clear the associated group flag if one exists
-            RegionGroupFlag groupFlag = foundFlag.getRegionGroupFlag();
-            if (groupFlag != null) {
-                existing.setFlag(groupFlag, null);
-            }
+            clearFlag(existing, foundFlag);
 
             if (!args.hasFlag('h')) {
                 sender.print("Region flag " + foundFlag.getName() + " removed from '" + regionId + "'. (Any -g(roups) were also removed.)");
@@ -647,6 +655,22 @@ public final class RegionCommands extends RegionCommandsBase {
             printout.append(SubtleFormat.wrap(")"));
             printout.send(sender);
             checkSpawnOverlap(sender, world, existing);
+        }
+    }
+
+    /**
+     * 清除区域上的标志，并连带清空它的分组标志。
+     *
+     * @param region 区域
+     * @param flag 要清除的标志
+     */
+    private static void clearFlag(ProtectedRegion region, Flag<?> flag) {
+        region.setFlag(flag, null);
+
+        // Also clear the associated group flag if one exists
+        RegionGroupFlag groupFlag = flag.getRegionGroupFlag();
+        if (groupFlag != null) {
+            region.setFlag(groupFlag, null);
         }
     }
 

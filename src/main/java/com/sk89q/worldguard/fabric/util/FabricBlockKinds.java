@@ -16,6 +16,7 @@ import net.minecraft.world.level.block.EnchantingTableBlock;
 import net.minecraft.world.level.block.EnderChestBlock;
 import net.minecraft.world.level.block.HopperBlock;
 import net.minecraft.world.level.block.ShulkerBoxBlock;
+import net.minecraft.world.level.block.SignBlock;
 import net.minecraft.world.level.block.state.BlockState;
 
 import javax.annotation.Nullable;
@@ -166,6 +167,20 @@ public final class FabricBlockKinds {
     public static boolean isBed(BlockType type) {
         BlockState state = nativeState(type);
         return state != null && state.is(BlockTags.BEDS);
+    }
+
+    /**
+     * 判断是否为告示牌类方块。
+     *
+     * <p>26.2 的站立、墙、悬挂与墙挂告示牌都继承 {@link SignBlock}，因此这里
+     * 按基类判断即可覆盖全部材质与形态，不需要逐个枚举。</p>
+     *
+     * @param type 方块类型
+     * @return 是否为告示牌
+     */
+    public static boolean isSign(BlockType type) {
+        BlockState state = nativeState(type);
+        return state != null && state.getBlock() instanceof SignBlock;
     }
 
     /**
