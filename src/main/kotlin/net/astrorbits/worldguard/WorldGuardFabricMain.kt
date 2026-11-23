@@ -2,6 +2,8 @@ package net.astrorbits.worldguard
 
 import net.astrorbits.worldguard.bootstrap.WGBootstrap
 import net.astrorbits.worldguard.i18n.LocaleTranslator
+import net.astrorbits.worldguard.network.RegionListPayloads
+import net.astrorbits.worldguard.network.RegionListServer
 import net.fabricmc.api.ModInitializer
 import net.minecraft.resources.Identifier
 import org.slf4j.Logger
@@ -15,6 +17,8 @@ object WorldGuardFabricMain : ModInitializer {
 
     override fun onInitialize() {
         LocaleTranslator.ensureLoaded()
+        RegionListPayloads.register()
+        RegionListServer.register()
         WGBootstrap.init()
         LOGGER.info("WorldGuardFabric initialized.")
     }

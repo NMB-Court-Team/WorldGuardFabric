@@ -9,6 +9,7 @@
 #   powershell -NoProfile -File tools/mcpfabric/wgtest.ps1 -T3w             # T3 世界规则（火焰/液体/天气/落叶/草）
 #   powershell -NoProfile -File tools/mcpfabric/wgtest.ps1 -T3s             # T3 会话（entry/exit/greeting/farewell/notify/会话 flag）
 #   powershell -NoProfile -File tools/mcpfabric/wgtest.ps1 -T4              # T4 杂项（黑名单/箱子/区域棒/根命令与 /wg 杂项/补全输出）
+#   powershell -NoProfile -File tools/mcpfabric/wgtest.ps1 -T5              # T5 客户端 GUI（/wggui、列表、页签、flag 选择器、权限）
 #   powershell -NoProfile -File tools/mcpfabric/wgtest.ps1 -Role Server -Cmd "/wg version"
 # 约定：Server 桥走 command.run（假控制台），Client 桥走 chat.send（真实玩家身份）。
 # 前置：服务端与客户端都已在运行，客户端玩家已 op 到权限等级 2。
@@ -26,7 +27,8 @@ param(
     [switch]$T3,
     [switch]$T3w,
     [switch]$T3s,
-    [switch]$T4
+    [switch]$T4,
+    [switch]$T5
 )
 
 $ErrorActionPreference = "Stop"
@@ -111,9 +113,18 @@ function Assert {
 }
 
 function Shot {
+    # 截图以 base64 返回；落盘到 .tmp/<Name>.png，便于之后用 read_image 核对。
     param([string]$Name = "shot")
-    # TODO(P5): 截图接口的参数与返回格式在 P5 的 GUI 用例里确认后补全。
-    Rpc -Method "vision.screenshot" -Params @{} -Role "Client"
+    $result = (Rpc -Method "vision.screenshot" -Params @{} -Role "Client").result
+    if (-not $result.base64) {
+        Write-Host "WARN 截图没有返回 base64，跳过落盘（$Name）"
+        return
+    }
+    $dir = Join-Path $Root ".tmp"
+    if (-not (Test-Path $dir)) { New-Item -ItemType Directory -Path $dir | Out-Null }
+    $path = Join-Path $dir "$Name.png"
+    [System.IO.File]::WriteAllBytes($path, [Convert]::FromBase64String($result.base64))
+    Write-Host "SHOT  $path ($($result.width)x$($result.height))"
 }
 
 function Scene {
@@ -1490,6 +1501,90 @@ if ($T3) {
     exit 0
 }
 
+function CliScreen {
+    (Rpc -Method "screen.get" -Role "Client").result
+}
+
+function CliWidgets {
+    (Rpc -Method "ui.widgets" -Role "Client").result
+}
+
+function CliClick {
+    # 桥只接受 widget（id 或 label），不接受坐标与 label 字段名。
+    param([Parameter(Mandatory = $true)][string]$Target)
+    Rpc -Method "ui.click" -Params @{ widget = $Target } -Role "Client"
+}
+
+function Wait-ScreenTitle {
+    param([string]$Title, [int]$TimeoutSec = 6)
+    for ($i = 0; $i -lt ($TimeoutSec * 4); $i++) {
+        $screen = CliScreen
+        if ($screen.screen -ne "none" -and $screen.title -eq $Title) { return $true }
+        Start-Sleep -Milliseconds 250
+    }
+    return $false
+}
+
+function Wait-WidgetState {
+    param([string]$Text, [bool]$Active, [int]$TimeoutSec = 6)
+    for ($i = 0; $i -lt ($TimeoutSec * 4); $i++) {
+        $buttons = @((CliWidgets).widgets | Where-Object { $_.type -eq "button" -and $_.text -eq $Text })
+        if ($buttons.Count -eq 1 -and $buttons[0].active -eq $Active) { return $true }
+        Start-Sleep -Milliseconds 250
+    }
+    return $false
+}
+
+function Invoke-T5 {
+    if (-not (Require-PlayerOnline "T5")) { return }
+    Protect-TestPlayer
+    WgCmd "gamemode survival DevPlayer" | Out-Null
+    WgCmd "tp DevPlayer 505 64 505" | Out-Null
+    Start-Sleep -Milliseconds 600
+    WgCmd "op DevPlayer" | Out-Null
+    Rpc -Method "screen.close" -Params @{} -Role "Client" | Out-Null
+    Start-Sleep -Milliseconds 400
+
+    # T5.1 客户端命令打开界面
+    Me-Command "/wggui"
+    Assert (Wait-ScreenTitle -Title "Regions") "T5.1 /wggui 打开区域列表界面"
+    Assert ((CliScreen).screen -ne "none") "T5.1 界面处于打开状态"
+
+    # T5.2 列表与按钮（等首包到达、列表自动选中第一项）
+    Assert (Wait-WidgetState -Text "Define" -Active $true) "T5.2 列表界面出现『Define』按钮"
+    Assert (Wait-WidgetState -Text "Edit" -Active $true) "T5.2 默认选中第一个区域（Edit 按钮可用）"
+    Assert ((@((CliWidgets).widgets | Where-Object { $_.type -eq "text_field" })).Count -ge 1) "T5.2 搜索框存在"
+
+    # T5.3 设置界面、页签与 flag 选择器
+    CliClick -Target "Edit" | Out-Null
+    Assert (Wait-ScreenTitle -Title "Region settings") "T5.3 打开区域设置界面"
+    $tabs = @((CliWidgets).widgets | Where-Object { $_.text -in @("Details", "Members", "Flags") })
+    Assert ($tabs.Count -eq 3) "T5.3 三个页签存在"
+    CliClick -Target "Flags" | Out-Null
+    Start-Sleep -Milliseconds 600
+    $flagFields = @((CliWidgets).widgets | Where-Object { $_.type -eq "text_field" })
+    Assert ($flagFields.Count -ge 2) "T5.3 Flag 页有名称与值两个输入框"
+    CliClick -Target "..." | Out-Null
+    Assert (Wait-ScreenTitle -Title "Available flags") "T5.3 打开 flag 选择器"
+    CliClick -Target "Cancel" | Out-Null
+    Assert (Wait-ScreenTitle -Title "Region settings") "T5.3 取消后返回设置界面"
+
+    # T5.5 权限不足时『定义』按钮禁用
+    Rpc -Method "screen.close" -Params @{} -Role "Client" | Out-Null
+    WgCmd "deop DevPlayer" | Out-Null
+    Start-Sleep -Seconds 3
+    Me-Command "/wggui"
+    Wait-ScreenTitle -Title "Regions" | Out-Null
+    Assert (Wait-WidgetState -Text "Define" -Active $false) "T5.5 非 OP 时『定义』按钮禁用"
+    WgCmd "op DevPlayer" | Out-Null
+    Rpc -Method "screen.close" -Params @{} -Role "Client" | Out-Null
+    Start-Sleep -Milliseconds 400
+}
+if ($T5) {
+    Invoke-T5
+    Report-Result "T5"
+    exit 0
+}
 if ($T3w) {
     Invoke-T3w
     Report-Result "T3w"
@@ -1517,4 +1612,4 @@ if ($Cmd) {
     exit 0
 }
 
-Write-Host "Nothing to do. Pass -T0, -T1, -T2, -T1x, -T2x, -T3, -T3w, -T3s, -T4 or -Cmd <command>."
+Write-Host "Nothing to do. Pass -T0, -T1, -T2, -T1x, -T2x, -T3, -T3w, -T3s, -T4, -T5 or -Cmd <command>."
