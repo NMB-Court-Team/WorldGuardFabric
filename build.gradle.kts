@@ -1,5 +1,6 @@
 import com.github.jengelman.gradle.plugins.shadow.tasks.ShadowJar
 import java.io.File
+import org.gradle.api.tasks.Exec
 import org.jetbrains.kotlin.gradle.dsl.JvmTarget
 import org.jetbrains.kotlin.gradle.tasks.KotlinCompile
 
@@ -228,6 +229,35 @@ tasks.withType<JavaCompile>().configureEach {
 tasks.withType<KotlinCompile>().configureEach {
     compilerOptions.jvmTarget.set(JvmTarget.fromTarget(targetJavaVersion.toString()))
 }
+
+// 编译前对照已知清单。清单以外的新未接线标志或配置键会使本次编译失败。
+val checkWiring = tasks.register<Exec>("checkWiring") {
+    group = "verification"
+    description = "Fails the build when a new flag or config key is registered but does not participate in a judgment."
+    workingDir = rootDir
+    commandLine(
+        "powershell",
+        "-NoProfile",
+        "-ExecutionPolicy", "Bypass",
+        "-File",
+        layout.projectDirectory.file("tools/wiring/check-wiring.ps1").asFile.absolutePath
+    )
+    val stamp = layout.buildDirectory.file("tmp/check-wiring.ok")
+    inputs.files(fileTree(layout.projectDirectory.dir("src/main")) {
+        include("**/*.java", "**/*.kt")
+    })
+    inputs.file(layout.projectDirectory.file("tools/wiring/check-wiring.ps1"))
+    inputs.file(layout.projectDirectory.file("tools/wiring/wiring-inventory.tsv"))
+    outputs.file(stamp)
+    doLast {
+        val marker = stamp.get().asFile
+        marker.parentFile.mkdirs()
+        marker.writeText("ok\n")
+    }
+}
+
+tasks.withType<JavaCompile>().configureEach { dependsOn(checkWiring) }
+tasks.withType<KotlinCompile>().configureEach { dependsOn(checkWiring) }
 
 tasks.jar {
     from("LICENSE") {
