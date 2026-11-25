@@ -217,10 +217,22 @@ public final class RegionManager {
     public void setRegions(Collection<ProtectedRegion> regions) {
         checkNotNull(regions);
 
+        ConcurrentRegionIndex previous = this.index;
         ConcurrentRegionIndex newIndex = indexFactory.apply(getName());
         newIndex.addAll(regions);
         newIndex.getAndClearDifference(); // Clear changes
         this.index = newIndex;
+        // 被换下的索引可能还持有区块枚举线程，丢弃前关掉。
+        previous.shutdown();
+    }
+
+    /**
+     * 停止这个管理器持有的后台线程。
+     *
+     * <p>管理器从容器卸下时调用。返回之后不得再查询或修改这个管理器。</p>
+     */
+    public void shutdown() {
+        index.shutdown();
     }
 
     /**

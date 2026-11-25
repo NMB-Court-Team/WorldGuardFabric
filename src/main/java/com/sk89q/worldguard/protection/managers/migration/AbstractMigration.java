@@ -63,6 +63,8 @@ abstract class AbstractMigration implements Migration {
             postMigration();
         } catch (StorageException e) {
             throw new MigrationException("Migration failed because the process of getting a list of all the worlds to migrate failed", e);
+        } finally {
+            close();
         }
     }
 
@@ -78,5 +80,14 @@ abstract class AbstractMigration implements Migration {
      * Called after migration has successfully completed.
      */
     protected abstract void postMigration();
+
+    /**
+     * 释放这次迁移占用的后台资源。
+     *
+     * <p>{@link #migrate()} 的每条退出路径都会调用，包括迁移完成、列举世界失败，以及其他异常。
+     * 默认实现没有此类资源，不做任何事。</p>
+     */
+    protected void close() {
+    }
 
 }

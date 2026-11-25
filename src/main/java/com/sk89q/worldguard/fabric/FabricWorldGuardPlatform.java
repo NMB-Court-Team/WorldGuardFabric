@@ -144,6 +144,7 @@ public class FabricWorldGuardPlatform implements WorldGuardPlatform {
      */
     public void initialize(Path configDir) {
         this.configDir = configDir;
+        shutdownDone = false;
 
         stringMatcher = new FabricStringMatcher();
         sessionManager = new FabricSessionManager();
@@ -160,7 +161,10 @@ public class FabricWorldGuardPlatform implements WorldGuardPlatform {
     }
 
     /**
-     * 关闭平台：先停区域存储（保存数据），再停会话与世界配置。
+     * 关闭平台：先停区域存储（保存数据并停掉后台计时器与线程池），再停会话与世界配置。
+     *
+     * <p>同一次运行里重复调用不会再次保存。下次 {@link #initialize(Path)} 会重新允许关闭，
+     * 否则同一个 JVM 里第二次开服后，新的区域 I/O 计时器不会在停服时被取消。</p>
      */
     public void shutdown() {
         if (shutdownDone) {

@@ -40,6 +40,7 @@ import java.util.Collection;
 import java.util.Collections;
 import java.util.List;
 import java.util.Set;
+import java.util.concurrent.RejectedExecutionException;
 import java.util.concurrent.TimeUnit;
 import java.util.function.Function;
 import java.util.function.Predicate;
@@ -59,6 +60,7 @@ public class ChunkHashTable implements ConcurrentRegionIndex {
     private final Object lock = new Object();
     @Nullable
     private ChunkState lastState;
+    private boolean stopped;
 
     /**
      * Create a new instance.
@@ -87,17 +89,28 @@ public class ChunkHashTable implements ConcurrentRegionIndex {
      *
      * @param position the position
      * @param create true to create an entry if one does not exist
-     * @return a chunk state object, or {@code null} (only if {@code create} is false)
+     * @return 已有的区块状态。没有已存储的状态时返回 {@code null}
+     *         （{@code create} 为 false，或索引已经 {@link #shutdown()}）；
+     *         提交枚举被拒绝时也返回 {@code null}
      */
     @Nullable
     private ChunkState get(BlockVector2 position, boolean create) {
         ChunkState state;
         synchronized (lock) {
             state = states.get(position.x(), position.z());
+            if (stopped) {
+                return state;
+            }
             if (state == null && create) {
                 state = new ChunkState(position);
                 states.put(position.x(), position.z(), state);
-                executor.submit(new EnumerateRegions(position));
+                try {
+                    executor.submit(new EnumerateRegions(position));
+                } catch (RejectedExecutionException ex) {
+                    // 索引已经 shutdown，这次预热随索引一起丢弃。
+                    states.remove(position.x(), position.z());
+                    state = null;
+                }
             }
         }
         return state;
@@ -119,6 +132,9 @@ public class ChunkHashTable implements ConcurrentRegionIndex {
      */
     private void rebuild() {
         synchronized (lock) {
+            if (stopped) {
+                return;
+            }
             ListeningExecutorService previousExecutor = executor;
             LongHashTable<ChunkState> previousStates = states;
 
@@ -154,7 +170,9 @@ public class ChunkHashTable implements ConcurrentRegionIndex {
         ListeningExecutorService previousExecutor;
         synchronized (lock) {
             previousExecutor = executor;
-            executor = createExecutor();
+            if (!stopped) {
+                executor = createExecutor();
+            }
         }
         previousExecutor.shutdown();
         return previousExecutor.awaitTermination(timeout, unit);
@@ -192,8 +210,24 @@ public class ChunkHashTable implements ConcurrentRegionIndex {
         synchronized (lock) {
             executor.shutdownNow();
             states = new LongHashTable<>();
-            executor = createExecutor();
             lastState = null;
+            if (!stopped) {
+                executor = createExecutor();
+            }
+        }
+    }
+
+    /**
+     * 停止区块枚举线程池，不再另建替代池。
+     *
+     * <p>返回之后再调用 {@link #bias(BlockVector2)} 不会提交新任务。
+     * 已经在跑的枚举会收到中断，并在当前区块处理完后停下。</p>
+     */
+    @Override
+    public void shutdown() {
+        synchronized (lock) {
+            stopped = true;
+            executor.shutdownNow();
         }
     }
 

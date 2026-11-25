@@ -13,10 +13,11 @@ import com.sk89q.worldguard.protection.flags.StateFlag
 object FabricFlags {
 
     /**
-     * 告示牌交互：压过其他交互类标志，单独控制玩家能否使用告示牌。
+     * 告示牌右键的前置开关。染色与上发光属于这次右键。
      *
-     * 未设置时不介入，完全沿用原有规则；`allow` 只放行牌面上存在服务端点击
-     * 事件的那一次右键，`deny` 直接取消右键（点击事件与文本编辑器一并挡住）。
+     * 未设置时不介入，完全沿用原有规则。`allow` 只在被点的那一面存在服务端点击
+     * 事件时放行那一次右键，染色与上发光包含在内，不再看 `interact`。`deny`
+     * 直接取消右键，点击事件、文本编辑、染色与上发光一并挡住。
      */
     @JvmField
     val INTERACT_SIGN: StateFlag = StateFlag("interact-sign", false)

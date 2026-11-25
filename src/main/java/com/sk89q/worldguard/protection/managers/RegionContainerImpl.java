@@ -163,6 +163,7 @@ public class RegionContainerImpl {
 
                 mapping.remove(normal);
                 failingSaves.remove(manager);
+                manager.shutdown();
             }
 
             failingLoads.remove(normal);
@@ -183,6 +184,7 @@ public class RegionContainerImpl {
                 } catch (StorageException e) {
                     log.log(Level.WARNING, "Failed to save the region data for '" + name + "' while unloading the data for all worlds", e);
                 }
+                manager.shutdown();
             }
 
             mapping.clear();
@@ -192,11 +194,16 @@ public class RegionContainerImpl {
     }
 
     /**
-     * Disable completely.
+     * 取消区域 I/O 计时器，保存并卸下全部分区，再释放存储驱动持有的线程。
+     *
+     * <p>计时器线程不是守护线程，这里必须取消，否则进程无法退出。
+     * 若有一次保存正在执行，它会先结束。{@link #unloadAll()} 会再调用每个管理器的保存；
+     * 没有剩余变更时不会再次写入。</p>
      */
     public void shutdown() {
         timer.cancel();
         unloadAll();
+        driver.shutdown();
     }
 
     /**

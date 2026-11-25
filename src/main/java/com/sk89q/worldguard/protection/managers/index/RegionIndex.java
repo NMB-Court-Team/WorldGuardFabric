@@ -73,6 +73,15 @@ public interface RegionIndex extends ChangeTracked {
     void forgetAll();
 
     /**
+     * 释放这个索引持有的后台线程。
+     *
+     * <p>索引被替换，或所属的区域管理器被丢弃时调用。返回之后调用方不得再使用该索引。
+     * 默认实现没有后台线程，不做任何事。</p>
+     */
+    default void shutdown() {
+    }
+
+    /**
      * Add a region to this index, replacing any existing one with the same
      * name (equality determined using {@link Normal}).
      *

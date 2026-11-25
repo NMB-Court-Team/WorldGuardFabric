@@ -58,4 +58,13 @@ public interface RegionDriver {
      */
     List<RegionDatabase> getAll() throws StorageException;
 
+    /**
+     * 释放这个驱动持有的后台线程。
+     *
+     * <p>区域容器关闭时调用。默认实现没有后台线程，不做任何事。
+     * 同一个 JVM 里之后还会再次开服，关闭共享线程池的实现必须留下一个还能提交任务的新池。</p>
+     */
+    default void shutdown() {
+    }
+
 }

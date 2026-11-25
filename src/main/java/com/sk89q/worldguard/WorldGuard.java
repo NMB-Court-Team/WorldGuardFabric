@@ -178,32 +178,42 @@ public final class WorldGuard {
     }
 
     /**
-     * Called when WorldGuard should be disabled.
+     * 关闭后台任务并卸载平台。
+     *
+     * <p>共享线程池停止接收任务；若 5 秒内没有结束，则中断仍在运行的任务。
+     * {@link #setup()} 尚未调用时也可以安全调用。</p>
      */
     public void disable() {
-        executorService.shutdown();
+        ListeningExecutorService executor = executorService;
+        if (executor != null) {
+            executor.shutdown();
 
-        try {
-            logger.log(Level.INFO, "Shutting down executor and cancelling any pending tasks...");
+            try {
+                logger.log(Level.INFO, "Shutting down executor and cancelling any pending tasks...");
 
-            List<Task<?>> tasks = supervisor.getTasks();
-            if (!tasks.isEmpty()) {
-                StringBuilder builder = new StringBuilder("Known tasks:");
-                for (Task<?> task : tasks) {
-                    builder.append("\n");
-                    builder.append(task.getName());
-                    task.cancel(true);
+                List<Task<?>> tasks = supervisor.getTasks();
+                if (!tasks.isEmpty()) {
+                    StringBuilder builder = new StringBuilder("Known tasks:");
+                    for (Task<?> task : tasks) {
+                        builder.append("\n");
+                        builder.append(task.getName());
+                        task.cancel(true);
+                    }
+                    logger.log(Level.INFO, builder.toString());
                 }
-                logger.log(Level.INFO, builder.toString());
-            }
 
-            //Futures.successfulAsList(tasks).get();
-            executorService.awaitTermination(5, TimeUnit.SECONDS);
-        } catch (InterruptedException e) {
-            Thread.currentThread().interrupt();
+                if (!executor.awaitTermination(5, TimeUnit.SECONDS)) {
+                    executor.shutdownNow();
+                }
+            } catch (InterruptedException e) {
+                executor.shutdownNow();
+                Thread.currentThread().interrupt();
+            }
         }
 
-        platform.unload();
+        if (platform != null) {
+            platform.unload();
+        }
     }
 
     /**

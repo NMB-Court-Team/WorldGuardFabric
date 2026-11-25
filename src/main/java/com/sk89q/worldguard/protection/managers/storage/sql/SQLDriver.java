@@ -19,6 +19,7 @@
 
 package com.sk89q.worldguard.protection.managers.storage.sql;
 
+import com.google.common.util.concurrent.ThreadFactoryBuilder;
 import com.sk89q.worldguard.protection.managers.storage.RegionDatabase;
 import com.sk89q.worldguard.protection.managers.storage.RegionDriver;
 import com.sk89q.worldguard.protection.managers.storage.StorageException;
@@ -43,6 +44,7 @@ import java.util.concurrent.Executors;
 import java.util.concurrent.Future;
 import java.util.concurrent.TimeUnit;
 import java.util.concurrent.TimeoutException;
+import java.util.concurrent.atomic.AtomicReference;
 import java.util.logging.Level;
 import java.util.logging.Logger;
 
@@ -58,7 +60,7 @@ import static com.google.common.base.Preconditions.checkNotNull;
 public class SQLDriver implements RegionDriver {
 
     private static final Logger log = Logger.getLogger(SQLDriver.class.getCanonicalName());
-    private static final ExecutorService EXECUTOR = Executors.newCachedThreadPool();
+    private static final AtomicReference<ExecutorService> EXECUTOR = new AtomicReference<>(newConnectionExecutor());
     private static final int CONNECTION_TIMEOUT = 6000;
 
     private final DataSourceConfig config;
@@ -72,6 +74,29 @@ public class SQLDriver implements RegionDriver {
     public SQLDriver(DataSourceConfig config) {
         checkNotNull(config);
         this.config = config;
+    }
+
+    /**
+     * 建一个用来打开 SQL 连接的缓存线程池。
+     *
+     * @return 工作线程为守护线程的线程池
+     */
+    private static ExecutorService newConnectionExecutor() {
+        return Executors.newCachedThreadPool(new ThreadFactoryBuilder()
+                .setNameFormat("WorldGuard SQL Driver - %d")
+                .setDaemon(true)
+                .build());
+    }
+
+    /**
+     * 中断正在打开连接的工作线程，并换上一个新的线程池。
+     *
+     * <p>同一个 JVM 里下次开服还要能再取连接，所以不能把静态池永久关掉。
+     * 工作线程是守护线程；不响应中断的连接尝试不会挡住进程退出。</p>
+     */
+    @Override
+    public void shutdown() {
+        EXECUTOR.getAndSet(newConnectionExecutor()).shutdownNow();
     }
 
     @Override
@@ -237,7 +262,7 @@ public class SQLDriver implements RegionDriver {
      * @throws SQLException raised if the connection cannot be instantiated
      */
     Connection getConnection() throws SQLException {
-        Future<Connection> future = EXECUTOR.submit(new Callable<Connection>() {
+        Future<Connection> future = EXECUTOR.get().submit(new Callable<Connection>() {
             @Override
             public Connection call() throws Exception {
                 return config.getConnection();

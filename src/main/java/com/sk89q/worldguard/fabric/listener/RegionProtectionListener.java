@@ -177,9 +177,11 @@ public class RegionProtectionListener {
      * 方块被使用：按方块用途选择 {@code BUILD}、{@code CHEST_ACCESS}、
      * {@code USE_ANVIL}、{@code SLEEP}、{@code INTERACT} 等 flag。
      *
-     * <p>告示牌额外先查本模组的 {@code interact-sign}：{@code deny} 直接取消这次
-     * 右键（点击事件与文本编辑器一并挡住）；{@code allow} 且被点牌面存在服务端
-     * 会执行的点击事件时放行；未设置或牌面只有纯文本时继续走下列常规判定，
+     * <p>告示牌额外先查本模组的 {@code interact-sign}。染料染色与发光墨囊上发光
+     * 属于同一次右键，没有单独标志。{@code deny} 直接取消这次右键（点击事件、
+     * 文本编辑、染色与上发光一并挡住）；{@code allow} 且被点牌面存在服务端会
+     * 执行的点击事件时放行整次右键，染色与上发光不再看 {@code interact}；
+     * 未设置，或 {@code allow} 但该面没有这类事件时，继续走下列常规判定，
      * 因此 {@code build}/{@code interact} 的拒绝依旧生效。</p>
      *
      * @param event 事件
@@ -201,9 +203,9 @@ public class RegionProtectionListener {
             String what;
 
             if (type != null && FabricBlockKinds.isSign(type)) {
-                // interact-sign 只压过区域 flag 组合：allow 放行牌面上会被服务端执行的
-                // 点击事件，deny 直接取消这次右键（点击事件与文本编辑器一起挡住）。
-                // 未设置时不介入，继续走下面的常规判定。
+                // interact-sign 只压过区域 flag 组合。deny 取消这次右键，染色与上发光
+                // 一并挡住。allow 且该面有服务端点击事件时放行整次右键，不再看 interact。
+                // 未设置，或 allow 但没有这类事件时，继续走下面的常规判定。
                 State signState = query.queryState(target, associable, FabricFlags.INTERACT_SIGN);
                 if (signState == State.DENY) {
                     tellErrorMessage(event, event.getCause(), target, "use that");

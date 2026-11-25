@@ -52,7 +52,7 @@ public class UUIDMigration extends AbstractMigration {
     private static final Logger log = Logger.getLogger(UUIDMigration.class.getCanonicalName());
     private static final int LOG_DELAY = 5000;
 
-    private final Timer timer = new Timer("WorldGuard UUID Migration");
+    private final Timer timer = new Timer("WorldGuard UUID Migration", true);
     private final ProfileService profileService;
     private final FlagRegistry flagRegistry;
     private final ConcurrentMap<String, UUID> resolvedNames = new ConcurrentHashMap<>();
@@ -231,6 +231,17 @@ public class UUIDMigration extends AbstractMigration {
      */
     public void setKeepUnresolvedNames(boolean keepUnresolvedNames) {
         this.keepUnresolvedNames = keepUnresolvedNames;
+    }
+
+    /**
+     * 取消进度计时器。
+     *
+     * <p>计时器在构造时就启动。只取消单次日志任务不会让这条线程退出，所以迁移结束时取消整个计时器。
+     * 该线程是守护线程；取消赶不上进程退出时也不会把 JVM 留住。</p>
+     */
+    @Override
+    protected void close() {
+        timer.cancel();
     }
 
     /**

@@ -52,10 +52,14 @@ public final class EvenMoreExecutors {
      * a maximum number of threads, but will reuse previously constructed
      * threads when they are available.
      *
+     * <p>Workers are daemon threads. Shut the pool down when its owner stops so idle
+     * workers exit immediately. A task that ignores interruption does not keep the
+     * process alive.</p>
+     *
      * @param minThreads the minimum number of threads to have at a given time
      * @param maxThreads the maximum number of threads to have at a given time
      * @param queueSize the size of the queue before new submissions are rejected
-     * @param threadFormat thread name formatter
+     * @param threadFormat thread name formatter, or {@code null} to keep the default names
      * @return the newly created thread pool
      */
     public static ExecutorService newBoundedCachedThreadPool(int minThreads, int maxThreads, int queueSize, String threadFormat) {
@@ -64,9 +68,13 @@ public final class EvenMoreExecutors {
                 60L, TimeUnit.SECONDS,
                 new LinkedBlockingDeque<>(queueSize));
         threadPoolExecutor.allowCoreThreadTimeOut(true);
+        // 工作线程是守护线程：停服时若任务不响应中断，也不会把 JVM 留住。
+        // 调用方仍须在所属组件停止时 shutdown 线程池，空闲线程才会立刻退出。
+        ThreadFactoryBuilder builder = new ThreadFactoryBuilder().setDaemon(true);
         if (threadFormat != null) {
-            threadPoolExecutor.setThreadFactory(new ThreadFactoryBuilder().setNameFormat(threadFormat).build());
+            builder.setNameFormat(threadFormat);
         }
+        threadPoolExecutor.setThreadFactory(builder.build());
         return threadPoolExecutor;
     }
 
