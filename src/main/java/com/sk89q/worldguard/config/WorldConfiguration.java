@@ -31,6 +31,7 @@ import com.sk89q.worldguard.LocalPlayer;
 import com.sk89q.worldguard.blacklist.Blacklist;
 
 import java.io.File;
+import java.util.HashSet;
 import java.util.List;
 import java.util.Map;
 import java.util.Objects;
@@ -78,6 +79,9 @@ public abstract class WorldConfiguration {
     public boolean disableExpDrops;
     public boolean blockPotionsAlways;
     public boolean disableConduitEffects;
+    public Set<String> blockedPotions = new HashSet<>();
+    public Set<String> interactionWhitelist = new HashSet<>();
+    public Set<String> useAtFeetItems = new HashSet<>();
     public boolean pumpkinScuba;
     public boolean noPhysicsGravel;
     public boolean noPhysicsSand;

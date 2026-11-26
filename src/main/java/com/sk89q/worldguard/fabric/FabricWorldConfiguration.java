@@ -46,18 +46,14 @@ import java.util.ArrayList;
 import java.util.HashMap;
 import java.util.HashSet;
 import java.util.List;
+import java.util.Locale;
 import java.util.Set;
 import java.util.logging.Level;
 
 /**
  * 单个世界的配置实现，对应上游的 {@code BukkitWorldConfiguration}。
  *
- * <p>与上游的差异（均为平台相关项，后续阶段补齐）：</p>
- * <ul>
- *     <li>{@code gameplay.block-potions}、{@code event-handling.interaction-whitelist}、
- *     {@code event-handling.emit-block-use-at-feet}、箱子/告示牌保护尚未实现，读到非空配置时打印英文警告；</li>
- *     <li>{@code regions.use-paper-entity-origin} 属 Paper 专有行为，忽略。</li>
- * </ul>
+ * <p>{@code regions.use-paper-entity-origin} 属 Paper 专有行为，读取时忽略。</p>
  */
 public class FabricWorldConfiguration extends YamlWorldConfiguration {
 
@@ -124,8 +120,8 @@ public class FabricWorldConfiguration extends YamlWorldConfiguration {
         strictEntitySpawn = getBoolean("event-handling.block-entity-spawns-with-untraceable-cause", false);
         ignoreHopperMoveEvents = getBoolean("event-handling.ignore-hopper-item-move-events", false);
         breakDeniedHoppers = getBoolean("event-handling.break-hoppers-on-denied-move", true);
-        warnUnsupported("event-handling.interaction-whitelist", getStringList("event-handling.interaction-whitelist", null));
-        warnUnsupported("event-handling.emit-block-use-at-feet", getStringList("event-handling.emit-block-use-at-feet", null));
+        interactionWhitelist = resourceIds(getStringList("event-handling.interaction-whitelist", null));
+        useAtFeetItems = resourceIds(getStringList("event-handling.emit-block-use-at-feet", null));
 
         itemDurability = getBoolean("protection.item-durability", true);
         removeInfiniteStacks = getBoolean("protection.remove-infinite-stacks", false);
@@ -133,10 +129,7 @@ public class FabricWorldConfiguration extends YamlWorldConfiguration {
         needParentSave |= removeProperty("protection.disable-obsidian-generators");
         useMaxPriorityAssociation = getBoolean("protection.use-max-priority-association", false);
 
-        String[] potions = getStringList("gameplay.block-potions", null).toArray(new String[0]);
-        if (potions.length > 0) {
-            log.warning("('" + worldName + "') gameplay.block-potions is not supported yet; the listed potion effects are ignored.");
-        }
+        blockedPotions = resourceIds(getStringList("gameplay.block-potions", null));
         blockPotionsAlways = getBoolean("gameplay.block-potions-overly-reliably", false);
         disableConduitEffects = getBoolean("gameplay.disable-conduit-effects", false);
 
@@ -385,12 +378,32 @@ public class FabricWorldConfiguration extends YamlWorldConfiguration {
     }
 
     /**
-     * 对尚未实现的配置项打印一次英文警告，避免误以为已生效。
+     * 把配置里的资源标识收成小写集合。
+     *
+     * <p>没有命名空间的值补上 {@code minecraft:}。空串忽略。</p>
+     *
+     * @param values 配置中的原始字符串
+     * @return 规范化后的标识
      */
-    private void warnUnsupported(String node, List<String> values) {
-        if (values != null && !values.isEmpty()) {
-            log.warning("('" + worldName + "') " + node + " is not supported yet and is ignored.");
+    private static Set<String> resourceIds(@Nullable List<String> values) {
+        Set<String> ids = new HashSet<>();
+        if (values == null) {
+            return ids;
         }
+        for (String value : values) {
+            if (value == null) {
+                continue;
+            }
+            String text = value.trim().toLowerCase(Locale.ROOT);
+            if (text.isEmpty()) {
+                continue;
+            }
+            if (!text.contains(":")) {
+                text = "minecraft:" + text;
+            }
+            ids.add(text);
+        }
+        return ids;
     }
 
     /**

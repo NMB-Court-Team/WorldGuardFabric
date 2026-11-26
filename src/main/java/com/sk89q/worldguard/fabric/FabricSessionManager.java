@@ -84,8 +84,7 @@ public class FabricSessionManager extends AbstractSessionManager {
     @Override
     public boolean hasBypass(LocalPlayer player, World world) {
         if (player instanceof FabricPlayer fabricPlayer) {
-            // 26.2 的假玩家可能由模组自行实现、并非 ServerPlayer，当前无法识别 NPC；
-            // 这里只保留"已断线的玩家不具备绕过权限"的语义，NPC 构建覆盖留待 P4 处理。
+            // 已断线的玩家没有绕过权限。假人绕过留在区域判定里，不和会话 bypass 混成同一个结果。
             if (fabricPlayer.getPlayer().hasDisconnected()) {
                 return false;
             }

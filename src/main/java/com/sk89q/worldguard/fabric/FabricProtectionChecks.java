@@ -34,10 +34,12 @@ import net.minecraft.core.BlockPos;
 import net.minecraft.core.Direction;
 import net.minecraft.server.level.ServerLevel;
 import net.minecraft.server.level.ServerPlayer;
+import com.sk89q.worldguard.fabric.util.FabricFakePlayers;
 import net.minecraft.world.entity.Entity;
 import net.minecraft.world.entity.EntityTypes;
 import net.minecraft.world.entity.player.Player;
 import net.minecraft.world.level.Level;
+import net.minecraft.world.phys.Vec3;
 import net.minecraft.world.level.block.piston.PistonStructureResolver;
 
 import javax.annotation.Nullable;
@@ -66,7 +68,7 @@ public final class FabricProtectionChecks {
      * @param level  世界
      * @param pos    放置位置
      * @param player 放置者，非玩家放置时为 {@code null}
-     * @return 是否拒绝
+     * @return 是否拒绝。{@code regions.fake-player-build-override} 为 true 时，假人不拒绝
      */
     public static boolean denyBlockPlace(Level level, BlockPos pos, @Nullable Player player) {
         if (level.isClientSide() || !isReady()) {
@@ -76,6 +78,9 @@ public final class FabricProtectionChecks {
             World world = toWorld(level);
             FabricWorldConfiguration config = worldConfig(world);
             if (config == null || !config.useRegions) {
+                return false;
+            }
+            if (player != null && config.fakePlayerBuildOverride && FabricFakePlayers.isFakePlayer(player)) {
                 return false;
             }
             RegionQuery query = query();
@@ -94,14 +99,19 @@ public final class FabricProtectionChecks {
     }
 
     /**
-     * 过滤爆炸将要破坏的方块列表。
+     * 过滤爆炸将要破坏的方块列表，并按来源决定是否整次取消破块。
      *
-     * <p>直接原地删除被拒绝的坐标：调用方随后只会对剩下的方块执行破坏与掉落，
-     * 因此不需要取消整个爆炸（爆炸对实体的伤害仍然生效，与上游的按方块判定一致）。</p>
+     * <p>火球、风弹、凋灵和凋灵头颅在「不产生爆炸」时清空列表；整次爆炸是否取消由
+     * {@link #cancelExplosionEntirely} 决定。只禁止破块的配置也清空列表。实体是否受伤
+     * 由 {@link #cancelExplosionEntityDamage} 决定：区域未启用时不取消；
+     * {@code regions.explosion-flags-block-entity-damage} 为 false 时，只有烟花的
+     * {@code firework-damage} 为拒绝才取消。区域启用时，方块要让 {@code block-break}
+     * 的 {@code testBuild} 通过，来源爆炸 flag 还要不是拒绝；爆炸 flag 未设置不算拒绝。
+     * 来源不明的爆炸使用 {@code other-explosion}。</p>
      *
      * @param level     服务端世界
      * @param source    爆炸来源实体，可能为 {@code null}
-     * @param positions 待破坏的方块坐标列表
+     * @param positions 待破坏的方块坐标列表，原地修改
      */
     public static void filterExplosionBlocks(ServerLevel level, @Nullable Entity source, List<BlockPos> positions) {
         if (positions.isEmpty() || !isReady()) {
@@ -110,28 +120,210 @@ public final class FabricProtectionChecks {
         try {
             World world = toWorld(level);
             FabricWorldConfiguration config = worldConfig(world);
-            if (config == null || !config.useRegions) {
+            if (config == null) {
                 return;
             }
-
-            boolean tnt = source != null
-                    && (source.getType() == EntityTypes.TNT || source.getType() == EntityTypes.TNT_MINECART);
-            boolean creeper = source != null && source.getType() == EntityTypes.CREEPER;
-
-            if ((tnt && config.blockTNTExplosions)
-                    || (creeper && config.blockCreeperExplosions)
-                    || (!tnt && !creeper && config.blockOtherExplosions)) {
+            if (stopsExplosion(config, source) || stripsBlocks(config, source)) {
                 positions.clear();
                 return;
             }
-
-            StateFlag specific = tnt ? Flags.TNT : creeper ? Flags.CREEPER_EXPLOSION : Flags.OTHER_EXPLOSION;
+            if (!config.useRegions) {
+                return;
+            }
+            StateFlag[] flags = explosionFlags(source);
             RegionQuery query = query();
-            positions.removeIf(pos -> !query.testBuild(at(world, pos), NON_MEMBER,
-                    Flags.BUILD, Flags.BLOCK_BREAK, specific));
+            positions.removeIf(pos -> {
+                Location location = at(world, pos);
+                if (!query.testBuild(location, NON_MEMBER, Flags.BLOCK_BREAK)) {
+                    return true;
+                }
+                return flags.length > 0 && query.queryState(location, NON_MEMBER, flags) == StateFlag.State.DENY;
+            });
         } catch (RuntimeException ignored) {
             // 判定失败时保留原列表，等价于放行。
         }
+    }
+
+    /**
+     * 这次爆炸是否应整段取消，使方块、引火和实体伤害都不发生。
+     *
+     * <p>只覆盖写明「不产生爆炸」的配置：火球、风弹、凋灵、凋灵头颅，方块、引火和实体伤害都不发生。
+     * TNT、苦力怕和其它爆炸的对应配置清空同一份方块列表，破块和点火都不会发生，实体伤害不因此取消。</p>
+     *
+     * @param level  服务端世界
+     * @param source 爆炸来源实体，可能为 {@code null}
+     * @return 是否取消整次爆炸
+     */
+    public static boolean cancelExplosionEntirely(ServerLevel level, @Nullable Entity source) {
+        if (!isReady() || source == null) {
+            return false;
+        }
+        try {
+            FabricWorldConfiguration config = worldConfig(toWorld(level));
+            return config != null && stopsExplosion(config, source);
+        } catch (RuntimeException e) {
+            return false;
+        }
+    }
+
+    /**
+     * 爆炸 flag 拒绝时，是否同时取消这次爆炸对实体的伤害。
+     *
+     * <p>{@code regions.explosion-flags-block-entity-damage} 为 {@code true} 时，
+     * 爆炸中心或任一受影响方块上的来源 flag 为拒绝，就取消实体伤害。
+     * 烟花的 {@code firework-damage} 无论该配置是否打开，拒绝都会取消烟花伤害。
+     * 方块列表在调用时仍是过滤前的完整列表。</p>
+     *
+     * @param level     服务端世界
+     * @param source    爆炸来源实体，可能为 {@code null}
+     * @param center    爆炸中心
+     * @param positions 可能被破坏的方块
+     * @return 是否取消实体伤害
+     */
+    public static boolean cancelExplosionEntityDamage(ServerLevel level, @Nullable Entity source, Vec3 center,
+                                                      List<BlockPos> positions) {
+        if (!isReady()) {
+            return false;
+        }
+        try {
+            World world = toWorld(level);
+            FabricWorldConfiguration config = worldConfig(world);
+            if (config == null || !config.useRegions) {
+                return false;
+            }
+            StateFlag[] flags = explosionFlags(source);
+            if (flags.length == 0) {
+                return false;
+            }
+            boolean firework = source != null && source.getType() == EntityTypes.FIREWORK_ROCKET;
+            if (!config.explosionFlagCancellation && !firework) {
+                return false;
+            }
+            RegionQuery query = query();
+            if (explosionDenied(query, world, BlockPos.containing(center), flags)) {
+                return true;
+            }
+            for (BlockPos pos : positions) {
+                if (explosionDenied(query, world, pos, flags)) {
+                    return true;
+                }
+            }
+            return false;
+        } catch (RuntimeException e) {
+            return false;
+        }
+    }
+
+    /**
+     * 来源对应的「不产生爆炸」配置是否打开。
+     *
+     * @param config 世界配置
+     * @param source 爆炸来源
+     * @return 是否整次取消
+     */
+    private static boolean stopsExplosion(FabricWorldConfiguration config, @Nullable Entity source) {
+        if (source == null) {
+            return false;
+        }
+        var type = source.getType();
+        if (type == EntityTypes.WIND_CHARGE || type == EntityTypes.BREEZE_WIND_CHARGE) {
+            return config.blockWindChargeExplosions;
+        }
+        if (type == EntityTypes.WITHER) {
+            return config.blockWitherExplosions;
+        }
+        if (type == EntityTypes.WITHER_SKULL) {
+            return config.blockWitherSkullExplosions;
+        }
+        if (type == EntityTypes.FIREBALL || type == EntityTypes.SMALL_FIREBALL || type == EntityTypes.DRAGON_FIREBALL) {
+            return config.blockFireballExplosions;
+        }
+        return false;
+    }
+
+    /**
+     * 来源是否只应失去破块、仍可伤害实体。
+     *
+     * @param config 世界配置
+     * @param source 爆炸来源，{@code null} 视为其它爆炸
+     * @return 是否清空方块列表
+     */
+    private static boolean stripsBlocks(FabricWorldConfiguration config, @Nullable Entity source) {
+        if (source == null) {
+            return config.blockOtherExplosions;
+        }
+        var type = source.getType();
+        if (type == EntityTypes.TNT || type == EntityTypes.TNT_MINECART) {
+            return config.blockTNTExplosions || config.blockTNTBlockDamage;
+        }
+        if (type == EntityTypes.CREEPER) {
+            return config.blockCreeperExplosions || config.blockCreeperBlockDamage;
+        }
+        if (type == EntityTypes.WITHER) {
+            return config.blockWitherBlockDamage;
+        }
+        if (type == EntityTypes.WITHER_SKULL) {
+            return config.blockWitherSkullBlockDamage;
+        }
+        if (type == EntityTypes.FIREBALL || type == EntityTypes.SMALL_FIREBALL || type == EntityTypes.DRAGON_FIREBALL) {
+            return config.blockFireballBlockDamage;
+        }
+        if (type == EntityTypes.WIND_CHARGE || type == EntityTypes.BREEZE_WIND_CHARGE
+                || type == EntityTypes.FIREWORK_ROCKET) {
+            return false;
+        }
+        return config.blockOtherExplosions;
+    }
+
+    /**
+     * 按爆炸来源选择区域 flag。旋风人风弹同时受风弹与旋风人风弹两个 flag 约束。
+     *
+     * @param source 爆炸来源，{@code null} 时使用其它爆炸
+     * @return 要查询的 flag。小型火球和末影龙火球没有单独的爆炸 flag，返回空数组
+     */
+    private static StateFlag[] explosionFlags(@Nullable Entity source) {
+        if (source == null) {
+            return new StateFlag[]{Flags.OTHER_EXPLOSION};
+        }
+        var type = source.getType();
+        if (type == EntityTypes.TNT || type == EntityTypes.TNT_MINECART) {
+            return new StateFlag[]{Flags.TNT};
+        }
+        if (type == EntityTypes.CREEPER) {
+            return new StateFlag[]{Flags.CREEPER_EXPLOSION};
+        }
+        if (type == EntityTypes.FIREWORK_ROCKET) {
+            return new StateFlag[]{Flags.FIREWORK_DAMAGE};
+        }
+        if (type == EntityTypes.BREEZE_WIND_CHARGE) {
+            return new StateFlag[]{Flags.WIND_CHARGE_BURST, Flags.BREEZE_WIND_CHARGE};
+        }
+        if (type == EntityTypes.WIND_CHARGE) {
+            return new StateFlag[]{Flags.WIND_CHARGE_BURST};
+        }
+        if (type == EntityTypes.FIREBALL) {
+            return new StateFlag[]{Flags.GHAST_FIREBALL};
+        }
+        if (type == EntityTypes.WITHER || type == EntityTypes.WITHER_SKULL) {
+            return new StateFlag[]{Flags.WITHER_DAMAGE};
+        }
+        if (type == EntityTypes.SMALL_FIREBALL || type == EntityTypes.DRAGON_FIREBALL) {
+            return new StateFlag[0];
+        }
+        return new StateFlag[]{Flags.OTHER_EXPLOSION};
+    }
+
+    /**
+     * 该方块上的爆炸 flag 是否为拒绝。
+     *
+     * @param query 区域查询
+     * @param world 世界
+     * @param pos   方块坐标
+     * @param flags 来源 flag
+     * @return 是否拒绝
+     */
+    private static boolean explosionDenied(RegionQuery query, World world, BlockPos pos, StateFlag[] flags) {
+        return query.queryState(at(world, pos), NON_MEMBER, flags) == StateFlag.State.DENY;
     }
 
     /**

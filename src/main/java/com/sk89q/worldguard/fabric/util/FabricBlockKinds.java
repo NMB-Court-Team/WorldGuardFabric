@@ -186,7 +186,7 @@ public final class FabricBlockKinds {
     /**
      * 判断是否属于旧版 {@code USE} flag 覆盖的方块。
      *
-     * <p>门、活板门、按钮、拉杆、栅栏门这类「打开／切换」行为的方块，除了
+     * <p>门、活板门、按钮、拉杆、栅栏门，以及大型垂滴叶和它的茎，除了
      * {@code INTERACT} 之外还要检查旧的 {@code USE} flag。</p>
      *
      * @param type 方块类型
@@ -198,6 +198,20 @@ public final class FabricBlockKinds {
                 || id.endsWith("_trapdoor")
                 || id.endsWith("_button")
                 || id.endsWith("_fence_gate")
-                || id.equals("minecraft:lever");
+                || id.equals("minecraft:lever")
+                || isDripleaf(type);
+    }
+
+    /**
+     * 判断是否为大型垂滴叶或其茎。
+     *
+     * <p>踩踏弹起和骨粉催生都看 {@code use-dripleaf}。茎被骨粉点中时同样属于这次使用。</p>
+     *
+     * @param type 方块类型
+     * @return 是否为大型垂滴叶或茎
+     */
+    public static boolean isDripleaf(BlockType type) {
+        String id = type.id();
+        return id.equals("minecraft:big_dripleaf") || id.equals("minecraft:big_dripleaf_stem");
     }
 }

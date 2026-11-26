@@ -7,7 +7,10 @@ import com.sk89q.worldguard.LocalPlayer;
 import com.sk89q.worldguard.WorldGuard;
 import com.sk89q.worldguard.fabric.FabricConfigurationManager;
 import com.sk89q.worldguard.fabric.FabricPlayer;
+import com.sk89q.worldguard.fabric.FabricDamagePolicy;
+import com.sk89q.worldguard.fabric.FabricSpawnPolicy;
 import com.sk89q.worldguard.fabric.FabricWorldConfiguration;
+import com.sk89q.worldguard.fabric.util.FabricFakePlayers;
 import com.sk89q.worldguard.fabric.FabricWorldGuardPlatform;
 import com.sk89q.worldguard.fabric.cause.Cause;
 import com.sk89q.worldguard.fabric.event.DelegateEvent;
@@ -24,6 +27,7 @@ import com.sk89q.worldguard.fabric.internal.FabricMetadata;
 import com.sk89q.worldguard.fabric.util.BlockRef;
 import com.sk89q.worldguard.fabric.util.FabricBlockKinds;
 import com.sk89q.worldguard.fabric.util.FabricEntityKinds;
+import com.sk89q.worldguard.fabric.util.FabricWorldRules;
 import com.sk89q.worldguard.fabric.util.FabricWorlds;
 import com.sk89q.worldguard.config.WorldConfiguration;
 import com.sk89q.worldguard.domains.Association;
@@ -177,7 +181,10 @@ public class RegionProtectionListener {
      * 方块被使用：按方块用途选择 {@code BUILD}、{@code CHEST_ACCESS}、
      * {@code USE_ANVIL}、{@code SLEEP}、{@code INTERACT} 等 flag。
      *
-     * <p>告示牌额外先查本模组的 {@code interact-sign}。染料染色与发光墨囊上发光
+     * <p>目标方块命中 {@code event-handling.interaction-whitelist} 时直接放行。
+     * 大型垂滴叶及其茎在 {@code use-dripleaf} 为拒绝时取消。允许或未设置都不提前放行，
+     * 继续按开关类方块检查 {@code use} 与 {@code interact}。
+     * 告示牌额外先查本模组的 {@code interact-sign}。染料染色与发光墨囊上发光
      * 属于同一次右键，没有单独标志。{@code deny} 直接取消这次右键（点击事件、
      * 文本编辑、染色与上发光一并挡住）；{@code allow} 且被点牌面存在服务端会
      * 执行的点击事件时放行整次右键，染色与上发光不再看 {@code interact}；
@@ -197,10 +204,19 @@ public class RegionProtectionListener {
         RegionQuery query = createQuery();
         RegionAssociable associable = createRegionAssociable(event.getCause());
 
+        FabricWorldConfiguration worldConfig = getWorldConfig(event.getWorld());
         event.filter(target -> {
             BlockType type = blockTypeAt(event, target);
+            if (type != null && worldConfig.interactionWhitelist.contains(type.id())) {
+                return true;
+            }
             boolean canUse;
             String what;
+            if (type != null && FabricBlockKinds.isDripleaf(type)
+                    && query.queryState(target, associable, Flags.USE_DRIPLEAF) == State.DENY) {
+                tellErrorMessage(event, event.getCause(), target, "use that");
+                return false;
+            }
 
             if (type != null && FabricBlockKinds.isSign(type)) {
                 // interact-sign 只压过区域 flag 组合。deny 取消这次右键，染色与上发光
@@ -286,7 +302,13 @@ public class RegionProtectionListener {
     }
 
     /**
-     * 实体生成：载具、掉落物、经验球、药水云分别检查对应的 flag。
+     * 实体生成。
+     *
+     * <p>掉落物不在这里判断，{@code item-drop} 只由丢弃判定读取。经验球只看
+     * {@code exp-drops} 和 {@code protection.disable-xp-orb-drops}，不叠加
+     * {@code build}。生物走生成策略：自然生成看 {@code mob-spawning}，
+     * 列出的类型看 {@code deny-spawn}。船、矿车和药水云在派发前已经放行，
+     * 放置和喷溅不在这里判断。</p>
      *
      * @param event 事件
      */
@@ -294,6 +316,25 @@ public class RegionProtectionListener {
         if (event.getResult() == EventResult.ALLOW) {
             return;
         }
+
+        com.sk89q.worldedit.world.entity.EntityType type = event.getEffectiveType();
+        String typeId = type == null ? "" : type.id();
+        if ("minecraft:item".equals(typeId)) {
+            return;
+        }
+        if ("minecraft:experience_orb".equals(typeId)) {
+            if (FabricWorldRules.denyExpSpawn(event.getTarget())) {
+                event.setCancelled(true);
+            }
+            return;
+        }
+        if (event.isPreSpawn() || FabricSpawnPolicy.isCheckedMob(event)) {
+            if (FabricSpawnPolicy.denies(event)) {
+                tellErrorMessage(event, event.getCause(), event.getTarget(), "spawn that");
+                event.setCancelled(true);
+            }
+            return;
+        }
         if (!isRegionSupportEnabled(event.getWorld()) || isWhitelisted(event.getCause(), false)) {
             return;
         }
@@ -301,27 +342,8 @@ public class RegionProtectionListener {
         RegionQuery query = createQuery();
         RegionAssociable associable = createRegionAssociable(event.getCause());
         Location target = event.getTarget();
-        com.sk89q.worldedit.world.entity.EntityType type = event.getEffectiveType();
-
-        boolean canSpawn;
-        String what;
-        if (FabricEntityKinds.isVehicle(type)) {
-            canSpawn = query.testBuild(target, associable, combine(event, Flags.PLACE_VEHICLE));
-            what = "place vehicles";
-        } else if ("minecraft:item".equals(type.id())) {
-            canSpawn = query.testBuild(target, associable, combine(event, Flags.ITEM_DROP));
-            what = "drop items";
-        } else if ("minecraft:experience_orb".equals(type.id())) {
-            canSpawn = query.testBuild(target, associable, combine(event, Flags.EXP_DROPS));
-            what = "drop XP";
-        } else if ("minecraft:area_effect_cloud".equals(type.id())) {
-            canSpawn = query.testBuild(target, associable, combine(event, Flags.POTION_SPLASH));
-            what = "use lingering potions";
-        } else {
-            canSpawn = query.testBuild(target, associable, combine(event));
-            what = "place things";
-        }
-
+        boolean canSpawn = query.testBuild(target, associable, combine(event));
+        String what = "place things";
         if (!canSpawn) {
             tellErrorMessage(event, event.getCause(), target, what);
             event.setCancelled(true);
@@ -329,7 +351,12 @@ public class RegionProtectionListener {
     }
 
     /**
-     * 实体被移除：载具与掉落物按对应 flag 判定。
+     * 实体被移除。
+     *
+     * <p>掉落物和经验球不在这里判断，{@code item-pickup} 只由拾取判定读取。
+     * 画和物品展示框先看世界配置，区域启用后再看对应标志，标志未设置不算拒绝。
+     * 盔甲架只看 {@code mobs.block-armor-stand-destroy}。载具只在
+     * {@code vehicle-destroy} 为拒绝时取消。</p>
      *
      * @param event 事件
      */
@@ -337,38 +364,76 @@ public class RegionProtectionListener {
         if (event.getResult() == EventResult.ALLOW) {
             return;
         }
+        Entity entity = event.getEntity();
+        if (entity == null) {
+            return;
+        }
+        String typeId = net.minecraft.core.registries.BuiltInRegistries.ENTITY_TYPE.getKey(entity.getType()).toString();
+        if ("minecraft:item".equals(typeId) || "minecraft:experience_orb".equals(typeId)) {
+            return;
+        }
+
+        FabricWorldConfiguration worldConfig = getWorldConfig(event.getWorld());
+        Location target = event.getTarget();
+        if (entity instanceof net.minecraft.world.entity.decoration.painting.Painting
+                && worldConfig.blockEntityPaintingDestroy) {
+            tellErrorMessage(event, event.getCause(), target, "break paintings");
+            event.setCancelled(true);
+            return;
+        }
+        if (entity instanceof net.minecraft.world.entity.decoration.ItemFrame
+                && worldConfig.blockEntityItemFrameDestroy) {
+            tellErrorMessage(event, event.getCause(), target, "break item frames");
+            event.setCancelled(true);
+            return;
+        }
+        if (entity instanceof net.minecraft.world.entity.decoration.ArmorStand
+                && worldConfig.blockEntityArmorStandDestroy) {
+            tellErrorMessage(event, event.getCause(), target, "break armor stands");
+            event.setCancelled(true);
+            return;
+        }
         if (!isRegionSupportEnabled(event.getWorld()) || isWhitelisted(event.getCause(), false)) {
             return;
         }
 
-        Entity entity = event.getEntity();
         RegionQuery query = createQuery();
         RegionAssociable associable = createRegionAssociable(event.getCause());
-        Location target = event.getTarget();
-        String typeId = entity.getType().getDescriptionId();
-
-        boolean canDestroy;
-        String what;
+        if (entity instanceof net.minecraft.world.entity.decoration.painting.Painting) {
+            if (query.queryState(target, associable, Flags.ENTITY_PAINTING_DESTROY) == State.DENY) {
+                tellErrorMessage(event, event.getCause(), target, "break paintings");
+                event.setCancelled(true);
+            }
+            return;
+        }
+        if (entity instanceof net.minecraft.world.entity.decoration.ItemFrame) {
+            if (query.queryState(target, associable, Flags.ENTITY_ITEM_FRAME_DESTROY) == State.DENY) {
+                tellErrorMessage(event, event.getCause(), target, "break item frames");
+                event.setCancelled(true);
+            }
+            return;
+        }
+        if (entity instanceof net.minecraft.world.entity.decoration.ArmorStand) {
+            return;
+        }
         if (FabricEntityKinds.isVehicle(entityTypeOf(entity))) {
-            canDestroy = query.testBuild(target, associable, combine(event, Flags.DESTROY_VEHICLE));
-            what = "break vehicles";
-        } else if (typeId.endsWith("item") || typeId.endsWith("experience_orb")) {
-            canDestroy = query.testBuild(target, associable, combine(event, Flags.ITEM_PICKUP));
-            what = "pick up items";
-        } else {
-            canDestroy = query.testBuild(target, associable, combine(event));
-            what = "break things";
+            if (query.queryState(target, associable, Flags.DESTROY_VEHICLE) == State.DENY) {
+                tellErrorMessage(event, event.getCause(), target, "break vehicles");
+                event.setCancelled(true);
+            }
+            return;
         }
 
-        if (!canDestroy) {
-            tellErrorMessage(event, event.getCause(), target, what);
+        if (!query.testBuild(target, associable, combine(event))) {
+            tellErrorMessage(event, event.getCause(), target, "break things");
             event.setCancelled(true);
         }
     }
 
     /**
      * 实体被使用：敌对／环境生物只看事件自带的 flag，装饰物按搭建行为判定，
-     * 其余按 {@code INTERACT} 判定。
+     * 其余按 {@code INTERACT} 判定。已经放着物品的展示框只看
+     * {@code item-frame-rotation}，未设置不取消这次旋转。
      *
      * @param event 事件
      */
@@ -384,6 +449,14 @@ public class RegionProtectionListener {
         Location target = event.getTarget();
         RegionQuery query = createQuery();
         RegionAssociable associable = createRegionAssociable(event.getCause());
+
+        if (entity instanceof net.minecraft.world.entity.decoration.ItemFrame frame && !frame.getItem().isEmpty()) {
+            if (query.queryState(target, associable, Flags.ITEM_FRAME_ROTATE) == State.DENY) {
+                tellErrorMessage(event, event.getCause(), target, "use that");
+                event.setCancelled(true);
+            }
+            return;
+        }
 
         boolean canUse;
         String what;
@@ -411,8 +484,10 @@ public class RegionProtectionListener {
      * <ol>
      *   <li>玩家互打：攻击者与目标所在位置都要通过 {@code BUILD}，且两处
      *       {@code PVP} 都不能是 DENY；</li>
-     *   <li>敌对或环境生物：只看事件自带的 flag；</li>
-     *   <li>玩家被非玩家伤害：只看事件自带的 flag；</li>
+     *   <li>敌对或环境生物：伤害类型判定之后，再查询事件自带的 flag。
+     *       列表为空时没有额外 flag，查询结果不是拒绝；</li>
+     *   <li>玩家被非玩家伤害：同样查询事件自带的 flag。类型与配置判定
+     *       已经先执行，空列表不会跳过它们；</li>
      *   <li>非敌对生物（动物等）：{@code BUILD} 加 {@code DAMAGE_ANIMALS}；</li>
      *   <li>其余实体：{@code BUILD} 加 {@code INTERACT}。</li>
      * </ol>
@@ -421,6 +496,11 @@ public class RegionProtectionListener {
      */
     public void onDamageEntity(DamageEntityEvent event) {
         if (event.getResult() == EventResult.ALLOW) {
+            return;
+        }
+        // 伤害类型和世界配置不依赖「相关 flag 列表是否为空」。区域未启用时配置仍然生效。
+        if (FabricDamagePolicy.deny(event)) {
+            event.setCancelled(true);
             return;
         }
         if (!isRegionSupportEnabled(event.getWorld())) {
@@ -447,12 +527,10 @@ public class RegionProtectionListener {
                     && query.queryState(toLocation(attacker), localAttacker, combine(event, Flags.PVP)) != State.DENY;
             what = "PvP";
         } else if (FabricEntityKinds.isHostile(target) || FabricEntityKinds.isAmbient(target)) {
-            canDamage = event.getRelevantFlags().isEmpty()
-                    || query.queryState(location, associable, combine(event)) != State.DENY;
+            canDamage = query.queryState(location, associable, combine(event)) != State.DENY;
             what = "hit that";
         } else if (target instanceof ServerPlayer) {
-            canDamage = event.getRelevantFlags().isEmpty()
-                    || query.queryState(location, associable, combine(event)) != State.DENY;
+            canDamage = query.queryState(location, associable, combine(event)) != State.DENY;
             what = "damage that";
         } else if (FabricEntityKinds.isNonHostile(target)) {
             canDamage = query.testBuild(location, associable, combine(event, Flags.DAMAGE_ANIMALS));
@@ -540,18 +618,25 @@ public class RegionProtectionListener {
     /**
      * 判断原因是否应被忽略（绕过硬性保护）。
      *
+     * <p>根因必须是 {@link ServerPlayer}，否则不忽略。PvP 不忽略。
+     * {@code regions.fake-player-build-override} 为 true 时，NPC、Forge 假人 UUID
+     * 和方括号名字的玩家会跳过放置、破坏、使用方块、使用实体、生成、移除，
+     * 以及非 PvP 伤害的区域判定。</p>
+     *
      * @param cause 原因链
      * @param pvp   是否为玩家对战
      * @return 是否忽略
      */
     private static boolean isWhitelisted(Cause cause, boolean pvp) {
-        if (!(cause.getRootCause() instanceof ServerPlayer player)) {
+        if (pvp || !(cause.getRootCause() instanceof ServerPlayer player)) {
             return false;
         }
+        World world = FabricWorlds.of(player);
+        if (world != null && getWorldConfig(world).fakePlayerBuildOverride && FabricFakePlayers.isFakePlayer(player)) {
+            return true;
+        }
         LocalPlayer localPlayer = FabricPlayer.wrap(player);
-        // 绕过权限对 PvP 不生效：上游刻意保留这一行为，避免「有 bypass 就能在
-        // 别人领地打人」的误解。
-        return !pvp && WorldGuard.getInstance().getPlatform().getSessionManager()
+        return WorldGuard.getInstance().getPlatform().getSessionManager()
                 .hasBypass(localPlayer, localPlayer.getWorld());
     }
 
