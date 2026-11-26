@@ -29,8 +29,9 @@ java {
 }
 
 // 世界编辑依赖：默认取同级仓库构建产物，可用 -PfaweJar=<path> 覆盖。
+val faweVersion = project.property("fawe_version") as String
 val faweJar: File = (findProperty("faweJar") as String?)?.let(::file)
-    ?: file("../FastAsyncWorldEditFabric/build/libs/fastasyncworldeditfabric-7.4.5.jar")
+    ?: file("../FastAsyncWorldEditFabric/build/libs/fastasyncworldeditfabric-$faweVersion.jar")
 if (!faweJar.isFile) {
     logger.warn(
         "FAWE jar not found: {}. Compilation of WorldGuard core will fail; " +
@@ -178,6 +179,16 @@ val prepareRunMods = tasks.register("prepareRunMods") {
         listOf("run-client", "run-server").forEach { runDir ->
             val modsDir = layout.projectDirectory.dir("$runDir/mods").asFile
             modsDir.mkdirs()
+            // 旧文件名的 FAWE 与当前 jar 是同一个模组，留在 mods 里会让加载器看到两份。
+            modsDir.listFiles { file ->
+                file.isFile && file.name.startsWith("fastasyncworldeditfabric-") && file.name != faweJar.name
+            }?.forEach { stale ->
+                if (!stale.delete()) {
+                    logger.warn(
+                        "Cannot remove stale FAWE jar $stale (file is locked, is a dev client/server still running?)."
+                    )
+                }
+            }
             jars.forEach { jar ->
                 val target = File(modsDir, jar.name)
                 // 内容相同就跳过：开发服/客户端运行时仍持有旧 jar，删除会失败。
@@ -205,6 +216,7 @@ tasks.processResources {
     inputs.property("version", project.version)
     inputs.property("minecraft_version", project.property("minecraft_version"))
     inputs.property("loader_version", project.property("loader_version"))
+    inputs.property("fawe_version", faweVersion)
     filteringCharset = "UTF-8"
 
     filesMatching("fabric.mod.json") {
@@ -212,7 +224,8 @@ tasks.processResources {
             "version" to project.version,
             "minecraft_version" to project.property("minecraft_version")!!,
             "loader_version" to project.property("loader_version")!!,
-            "kotlin_loader_version" to project.property("kotlin_loader_version")!!
+            "kotlin_loader_version" to project.property("kotlin_loader_version")!!,
+            "fawe_version" to faweVersion
         )
     }
 }

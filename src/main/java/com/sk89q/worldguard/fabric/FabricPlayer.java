@@ -44,6 +44,7 @@ import net.minecraft.server.level.ServerLevel;
 import net.minecraft.server.level.ServerPlayer;
 import net.minecraft.server.players.NameAndId;
 import net.minecraft.server.players.UserBanListEntry;
+import net.minecraft.world.item.ItemStack;
 import net.minecraft.world.clock.ClockNetworkState;
 import net.minecraft.world.clock.WorldClock;
 import net.minecraft.world.clock.WorldClocks;
@@ -64,7 +65,7 @@ import java.util.logging.Level;
  *     <li>逐玩家时间通过单独下发 {@link ClientboundSetTimePacket} 实现：只改该玩家的世界时钟网络状态，
  *     绝对时间冻结速率，相对时间按世界时钟继续走；</li>
  *     <li>逐玩家天气通过单独下发 {@link ClientboundGameEventPacket} 实现，只影响该玩家的客户端显示；</li>
- *     <li>原版 26.2 没有"玩家指南针指向"的公开接口，{@link #setCompassTarget(Location)} 为空实现；</li>
+     *     <li>原版 26.2 没有按玩家设置指南针目标的接口，{@link #setCompassTarget(Location)} 不改变指南针；</li>
  *     <li>饱食度的 exhaustion 只有累加接口，{@link #getExhaustion()} 恒返回 {@code 0F}，
  *     {@link #setExhaustion(float)} 为空实现。</li>
  * </ul>
@@ -289,7 +290,59 @@ public class FabricPlayer extends CoreMcPlayer implements LocalPlayer {
 
     @Override
     public void setCompassTarget(Location location) {
-        // 26.2 移除了按玩家设置指南针目标的接口，保留空实现以兼容命令逻辑。
+        // 26.2 没有按玩家改指南针目标的接口。此方法不改变指南针。
+    }
+
+    /**
+     * 合并物品栏中组件相同、且最大堆叠大于 1 的物品。
+     *
+     * <p>从前往后扫描。后面的堆叠把数量补进前面还有空位的同类堆叠。
+     * 每个交出过数量的格子只计 1 组，即使它先后补进多个未满格子。
+     * 补完后数量为 0 的格子换成空物品。两格合成一格时返回 1。
+     * 没有可以合并的堆叠时返回 0。改完后同步当前打开的容器。</p>
+     *
+     * @return 被并入其它堆叠的源堆叠个数
+     */
+    int compactInventory() {
+        ServerPlayer player = getPlayer();
+        net.minecraft.world.entity.player.Inventory inventory = player.getInventory();
+        int size = inventory.getContainerSize();
+        boolean[] contributed = new boolean[size];
+        int merged = 0;
+        for (int i = 0; i < size; i++) {
+            ItemStack base = inventory.getItem(i);
+            if (base.isEmpty() || base.getMaxStackSize() <= 1 || base.getCount() >= base.getMaxStackSize()) {
+                continue;
+            }
+            for (int j = i + 1; j < size; j++) {
+                ItemStack extra = inventory.getItem(j);
+                if (extra.isEmpty() || !ItemStack.isSameItemSameComponents(base, extra)) {
+                    continue;
+                }
+            int room = base.getMaxStackSize() - base.getCount();
+            if (room <= 0) {
+                break;
+            }
+            int move = Math.min(room, extra.getCount());
+            if (move <= 0) {
+                continue;
+            }
+            base.setCount(base.getCount() + move);
+            extra.shrink(move);
+            if (!contributed[j]) {
+                contributed[j] = true;
+                merged++;
+            }
+            if (extra.isEmpty()) {
+                inventory.setItem(j, ItemStack.EMPTY);
+            }
+            if (base.getCount() >= base.getMaxStackSize()) {
+                break;
+            }
+            }
+        }
+        player.containerMenu.broadcastChanges();
+        return merged;
     }
 
     @Override

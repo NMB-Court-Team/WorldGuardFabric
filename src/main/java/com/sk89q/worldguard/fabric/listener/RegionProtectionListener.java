@@ -3,8 +3,10 @@ package com.sk89q.worldguard.fabric.listener;
 import com.sk89q.worldedit.util.Location;
 import com.sk89q.worldedit.world.World;
 import com.sk89q.worldedit.world.block.BlockType;
+import com.sk89q.worldedit.world.block.BlockTypes;
 import com.sk89q.worldguard.LocalPlayer;
 import com.sk89q.worldguard.WorldGuard;
+import com.sk89q.worldguard.fabric.FabricBoundaryEffects;
 import com.sk89q.worldguard.fabric.FabricConfigurationManager;
 import com.sk89q.worldguard.fabric.FabricPlayer;
 import com.sk89q.worldguard.fabric.FabricDamagePolicy;
@@ -42,6 +44,7 @@ import net.astrorbits.worldguard.flags.FabricFlags;
 import net.minecraft.core.BlockPos;
 import net.minecraft.network.chat.ClickEvent;
 import net.minecraft.network.chat.Component;
+import net.minecraft.server.level.ServerLevel;
 import net.minecraft.server.level.ServerPlayer;
 import net.minecraft.world.entity.Entity;
 import net.minecraft.world.entity.EntityType;
@@ -140,8 +143,12 @@ public class RegionProtectionListener {
     }
 
     /**
-     * 方块被破坏：检查 {@code BUILD}、{@code BLOCK_BREAK}，TNT 造成的破坏额外
-     * 检查 {@code TNT} flag。
+     * 方块被破坏。
+     *
+     * <p>{@code regions.nether-portal-protection} 为 {@code true} 时，下界传送门方块直接拒绝，
+     * 与区域是否启用无关。绕过区域的玩家，以及 {@code regions.fake-player-build-override}
+     * 为 {@code true} 时的假玩家，不检查传送门，也不检查下面的区域标志。
+     * 其余方块在区域启用时检查 {@code BUILD}、{@code BLOCK_BREAK}；TNT 或 TNT 矿车造成的破坏额外检查 {@code TNT}。</p>
      *
      * @param event 事件
      */
@@ -149,7 +156,10 @@ public class RegionProtectionListener {
         if (event.getResult() == EventResult.ALLOW) {
             return;
         }
-        if (!isRegionSupportEnabled(event.getWorld()) || isWhitelisted(event.getCause(), false)) {
+        boolean bypass = isWhitelisted(event.getCause(), false);
+        boolean regions = isRegionSupportEnabled(event.getWorld()) && !bypass;
+        boolean protectPortal = protectsNetherPortal(event.getWorld()) && !bypass;
+        if (!regions && !protectPortal) {
             return;
         }
 
@@ -160,6 +170,13 @@ public class RegionProtectionListener {
                 com.sk89q.worldedit.world.entity.EntityTypes.TNT_MINECART) != null;
 
         event.filter(target -> {
+            if (protectPortal && isNetherPortal(target)) {
+                tellErrorMessage(event, event.getCause(), target, "break that block");
+                return false;
+            }
+            if (!regions) {
+                return true;
+            }
             boolean canBreak;
             String what;
             if (explosive) {
@@ -304,7 +321,8 @@ public class RegionProtectionListener {
     /**
      * 实体生成。
      *
-     * <p>掉落物不在这里判断，{@code item-drop} 只由丢弃判定读取。经验球只看
+     * <p>暂停期间，受检生物的生成直接取消，并向该世界里的玩家显示边界粒子。
+     * 掉落物不在这里判断，{@code item-drop} 只由丢弃判定读取。经验球只看
      * {@code exp-drops} 和 {@code protection.disable-xp-orb-drops}，不叠加
      * {@code build}。生物走生成策略：自然生成看 {@code mob-spawning}，
      * 列出的类型看 {@code deny-spawn}。船、矿车和药水云在派发前已经放行，
@@ -313,6 +331,10 @@ public class RegionProtectionListener {
      * @param event 事件
      */
     public void onSpawnEntity(SpawnEntityEvent event) {
+        if (FabricWorldRules.denyHaltedSpawn(event)) {
+            event.setCancelled(true);
+            return;
+        }
         if (event.getResult() == EventResult.ALLOW) {
             return;
         }
@@ -566,6 +588,27 @@ public class RegionProtectionListener {
     }
 
     /**
+     * {@code regions.nether-portal-protection} 为 {@code true} 时保护下界传送门方块。
+     *
+     * @param world 世界
+     * @return 需要拦住传送门方块的破坏时返回 {@code true}
+     */
+    private static boolean protectsNetherPortal(World world) {
+        return world != null && getWorldConfig(world).regionNetherPortalProtection;
+    }
+
+    /**
+     * 目标方块是下界传送门时返回 {@code true}。
+     *
+     * @param target 被破坏的位置
+     * @return 是下界传送门方块时返回 {@code true}
+     */
+    private static boolean isNetherPortal(Location target) {
+        BlockType type = target.getExtent().getBlock(target.toVector().toBlockPoint()).getBlockType();
+        return type == BlockTypes.NETHER_PORTAL;
+    }
+
+    /**
      * 判断世界是否启用了区域支持。
      *
      * @param world 世界
@@ -644,7 +687,8 @@ public class RegionProtectionListener {
      * 向事件根因玩家发送拒绝消息。
      *
      * <p>只在根因是玩家、事件不是静默、原因不是间接时发送，并按 500 毫秒节流，
-     * 避免一次批量事件刷屏。</p>
+     * 避免一次批量事件刷屏。边界粒子在节流之前发送，文字被节流时粒子仍会显示。
+     * 全局 {@code use-particle-effects} 为 {@code false} 时不显示粒子。</p>
      *
      * @param event    事件
      * @param cause    原因链
@@ -658,6 +702,9 @@ public class RegionProtectionListener {
         }
         if (!(cause.getRootCause() instanceof ServerPlayer player)) {
             return;
+        }
+        if (player.level() instanceof ServerLevel) {
+            FabricBoundaryEffects.show(player, location);
         }
 
         long now = System.currentTimeMillis();

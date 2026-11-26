@@ -6,6 +6,7 @@ import com.sk89q.worldguard.commands.DebuggingCommands
 import com.sk89q.worldguard.commands.GeneralCommands
 import com.sk89q.worldguard.commands.ProtectionCommands
 import com.sk89q.worldguard.commands.ToggleCommands
+import com.sk89q.worldguard.fabric.FabricChatPolicy
 import com.sk89q.worldguard.fabric.FabricWorldGuardPlatform
 import com.sk89q.worldguard.fabric.listener.BlacklistListener
 import com.sk89q.worldguard.fabric.listener.BuildPermissionListener
@@ -111,6 +112,7 @@ object WGBootstrap {
                     RegionProtectionListener().register()
                     ChestProtectionListener().register()
                     BlacklistListener().register()
+                    FabricChatPolicy.register()
                     started = true
                     WorldGuardFabricMain.LOGGER.info("WorldGuard enabled.")
                 } catch (e: Throwable) {

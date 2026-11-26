@@ -1,6 +1,7 @@
 package net.astrorbits.worldguard.move
 
 import com.sk89q.worldedit.util.Location
+import com.sk89q.worldguard.fabric.FabricBoundaryEffects
 import com.sk89q.worldguard.fabric.FabricPlayer
 import com.sk89q.worldguard.fabric.FabricWorldGuardPlatform
 import com.sk89q.worldguard.fabric.util.FabricWorlds
@@ -17,15 +18,24 @@ import java.util.concurrent.ConcurrentHashMap
 /**
  * 把原生玩家的移动喂给 WorldGuard 会话。
  *
- * <p>上游通过 `PlayerMoveEvent` 驱动 `Session#testMoveTo`，Fabric 没有等价事件，
- * 因此改为每个服务端 tick 采样一次方块坐标（`use-player-move-event` 关闭时整段跳过）：只有方块坐标变化时才判定，
- * 免去在同一个方块内抖动造成的重复查询。判定返回非空位置时表示该次移动被拒绝，
- * 此时把玩家送回该位置（与原版"顶回去"的语义一致）。</p>
+ * <p>走路、鞘翅、游泳和骑马每个服务端 tick 采样一次方块坐标。
+ * `use-player-move-event` 关闭时这段采样跳过。只有方块坐标变化时才判定。
+ * 判定返回非空位置时，把玩家送回该位置。</p>
+ *
+ * <p>末影珍珠、紫颂果、下界传送门、末地传送门、末地折跃门，以及命令和模组调用的玩家传送，
+ * 在 `use-player-teleports` 为 true 时以传送类型做同一次会话测试。
+ * 测试拒绝时传送不发生，玩家留在原地，并以当前坐标为拒绝点显示边界粒子。
+ * 该点落在实体区域里时，粒子画在最高优先级区域最近的一面；只有全局区域时出现在该坐标。
+ * 是否显示由 `use-particle-effects` 决定。
+ * 该键为 false 时传送不进入会话。被顶回去的那次传送不再测试，避免来回调用。</p>
  */
 object FabricMoveBridge {
 
     /** 每个玩家上一次所在的方块坐标。 */
     private val lastBlocks = ConcurrentHashMap<UUID, BlockPos>()
+
+    /** 正在把玩家送回拒绝前的位置时为 true，这次传送不再进入会话。 */
+    private var restoring = false
 
     /**
      * 每 tick 调用的移动采样入口。
@@ -66,6 +76,52 @@ object FabricMoveBridge {
                 pushBack(player, override)
             }
         }
+    }
+
+    /**
+     * 判断这次传送是否应取消。
+     *
+     * <p>`use-player-teleports` 为 false，或正在把玩家送回原处时，返回 false。
+     * 为 true 时以 [MoveType.TELEPORT] 测试目的地。会话返回替代位置时取消传送，
+     * 并以玩家当前坐标为拒绝点显示边界粒子。该点落在实体区域里时，粒子在最高优先级区域最近的一面；
+     * 只有全局区域时，粒子出现在该坐标。是否显示由 `use-particle-effects` 决定。
+     * 允许时记下目的地方块，避免下一 tick 的移动采样把这次已经允许的传送再当成跨格移动。
+     * 查询失败时返回 false，传送照常发生。</p>
+     *
+     * @param player 玩家
+     * @param destination 目的地世界
+     * @param x 目的地坐标
+     * @param y 目的地坐标
+     * @param z 目的地坐标
+     * @return 需要取消这次传送时返回 true
+     */
+    @JvmStatic
+    fun deniesOutgoingTeleport(player: ServerPlayer, destination: ServerLevel, x: Double, y: Double, z: Double): Boolean {
+        if (restoring || destination.isClientSide) {
+            return false
+        }
+        val platform = runCatching { FabricWorldGuardPlatform.instance() }.getOrNull() ?: return false
+        if (!platform.configurationManager.usePlayerTeleports) {
+            return false
+        }
+        val world = FabricWorlds.of(destination) ?: return false
+        val localPlayer = FabricPlayer.wrap(player)
+        val override = try {
+            platform.sessionManager.get(localPlayer)
+                .testMoveTo(localPlayer, Location(world, x, y, z), MoveType.TELEPORT)
+        } catch (e: RuntimeException) {
+            WorldGuardFabricMain.LOGGER.warn("Failed to evaluate a teleport for ${player.uuid}.", e)
+            return false
+        }
+        if (override == null) {
+            lastBlocks[player.uuid] = BlockPos.containing(x, y, z)
+            return false
+        }
+        val fromWorld = FabricWorlds.of(player.level())
+        if (fromWorld != null) {
+            FabricBoundaryEffects.show(player, Location(fromWorld, player.x, player.y, player.z))
+        }
+        return true
     }
 
     /**
@@ -143,16 +199,21 @@ object FabricMoveBridge {
             vehicle.ejectPassengers()
             vehicle.setDeltaMovement(0.0, 0.0, 0.0)
         }
-        player.teleportTo(
-            level,
-            target.blockX + 0.5,
-            target.blockY.toDouble(),
-            target.blockZ + 0.5,
-            emptySet<Relative>(),
-            player.yRot,
-            player.xRot,
-            false,
-        )
+        restoring = true
+        try {
+            player.teleportTo(
+                level,
+                target.blockX + 0.5,
+                target.blockY.toDouble(),
+                target.blockZ + 0.5,
+                emptySet<Relative>(),
+                player.yRot,
+                player.xRot,
+                false,
+            )
+        } finally {
+            restoring = false
+        }
         // 推回后重置会话，让 lastValid/lastRegionSet 记住新的落点；否则下一次跨边界
         // 仍会以推回前的旧位置为基准，玩家会被反复拉回同一个点。
         resetSession(player)

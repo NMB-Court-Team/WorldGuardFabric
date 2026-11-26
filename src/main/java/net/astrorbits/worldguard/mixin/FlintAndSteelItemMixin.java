@@ -17,7 +17,10 @@ import org.spongepowered.asm.mixin.injection.callback.CallbackInfoReturnable;
 public abstract class FlintAndSteelItemMixin {
 
     /**
-     * 点火前检查区域规则。
+     * 点火前检查。
+     *
+     * <p>{@code ignition.block-lighter} 为 {@code true} 时直接失败。否则看 {@code build} 和 {@code lighter}。
+     * 点击的方块和将要生成火焰的位置都要过这一关。</p>
      *
      * @param context 使用上下文
      * @param cir 返回值回调

@@ -25,7 +25,6 @@ import com.sk89q.minecraft.util.commands.CommandContext;
 import com.sk89q.minecraft.util.commands.CommandException;
 import com.sk89q.minecraft.util.commands.CommandPermissions;
 import com.sk89q.worldedit.extension.platform.Actor;
-import com.sk89q.worldedit.util.Location;
 import com.sk89q.worldedit.util.auth.AuthorizationException;
 import com.sk89q.worldguard.LocalPlayer;
 import com.sk89q.worldguard.WorldGuard;
@@ -215,18 +214,11 @@ public class GeneralCommands {
     @Command(aliases = {"locate"}, usage = "[player]", desc = "Locate a player", max = 1)
     @CommandPermissions({"worldguard.locate"})
     public void locate(CommandContext args, Actor sender) throws CommandException {
-        LocalPlayer player = worldGuard.checkPlayer(sender);
-        
-        if (args.argsLength() == 0) {
-            player.setCompassTarget(new Location(player.getWorld(), player.getWorld().getSpawnPosition().toVector3()));
-            
-            sender.print("Compass reset to spawn.");
-        } else {
-            LocalPlayer target = worldGuard.getPlatform().getMatcher().matchSinglePlayer(sender, args.getString(0));
-            player.setCompassTarget(target.getLocation());
-            
-            sender.print("Compass repointed.");
+        worldGuard.checkPlayer(sender);
+        if (args.argsLength() > 0) {
+            worldGuard.getPlatform().getMatcher().matchSinglePlayer(sender, args.getString(0));
         }
+        sender.print("当前版本不能设置指南针目标。");
     }
     
     @SuppressWarnings("removal")
@@ -235,8 +227,11 @@ public class GeneralCommands {
     public void stack(CommandContext args, Actor sender) throws CommandException {
         LocalPlayer player = worldGuard.checkPlayer(sender);
 
-        WorldGuard.getInstance().getPlatform().stackPlayerInventory(player);
-
-        player.print("Items compacted into stacks!");
+        int merged = WorldGuard.getInstance().getPlatform().stackPlayerInventory(player);
+        if (merged == 0) {
+            player.print("物品栏无变化。");
+        } else {
+            player.print("合并了 " + merged + " 组物品。");
+        }
     }
 }

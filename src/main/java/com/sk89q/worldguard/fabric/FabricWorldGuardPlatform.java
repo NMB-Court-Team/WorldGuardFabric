@@ -26,7 +26,9 @@ import com.sk89q.worldedit.extension.platform.Capability;
 import com.sk89q.worldedit.fabric.FabricAdapter;
 import com.sk89q.worldedit.math.BlockVector3;
 import com.sk89q.worldedit.util.formatting.text.TextComponent;
+import com.sk89q.worldedit.util.report.DataReport;
 import com.sk89q.worldedit.util.report.ReportList;
+import com.sk89q.worldedit.util.task.Task;
 import com.sk89q.worldedit.world.World;
 import com.sk89q.worldedit.world.gamemode.GameMode;
 import com.sk89q.worldedit.world.gamemode.GameModes;
@@ -46,7 +48,11 @@ import com.sk89q.worldguard.util.profile.resolver.CacheForwardingService;
 import com.sk89q.worldguard.util.profile.resolver.CombinedProfileService;
 import com.sk89q.worldguard.util.profile.resolver.HttpRepositoryService;
 import com.sk89q.worldguard.util.profile.resolver.ProfileService;
+import com.sk89q.worldguard.fabric.util.FabricWorlds;
 import net.fabricmc.loader.api.FabricLoader;
+import net.fabricmc.loader.api.ModContainer;
+import net.fabricmc.loader.api.metadata.ModMetadata;
+import net.minecraft.SharedConstants;
 import net.minecraft.core.BlockPos;
 import net.minecraft.server.MinecraftServer;
 import net.minecraft.server.dedicated.DedicatedServer;
@@ -55,6 +61,7 @@ import net.minecraft.server.level.ServerPlayer;
 import net.minecraft.world.level.storage.LevelData;
 
 import java.nio.file.Path;
+import java.util.List;
 import java.util.logging.Level;
 
 /**
@@ -318,8 +325,11 @@ public class FabricWorldGuardPlatform implements WorldGuardPlatform {
 
     @Override
     @Deprecated(forRemoval = true)
-    public void stackPlayerInventory(LocalPlayer localPlayer) {
-        // 上游用这里合并同类物品堆；Fabric 侧未实现，保留空实现以避免命令报错。
+    public int stackPlayerInventory(LocalPlayer localPlayer) {
+        if (localPlayer instanceof FabricPlayer fabricPlayer) {
+            return fabricPlayer.compactInventory();
+        }
+        return 0;
     }
 
     @Override
@@ -375,8 +385,47 @@ public class FabricWorldGuardPlatform implements WorldGuardPlatform {
 
     @Override
     public void addPlatformReports(ReportList report) {
-        // `/wg report`、`/wg profile` 按项目决定不实现，平台段保持为空；
-        // 上游命令入口仍随 core 的 WorldGuardCommands 注册，因此保留这个空实现而不是删掉方法。
+        ReportList platform = new ReportList("Platform");
+        DataReport minecraft = new DataReport("Minecraft");
+        minecraft.append("Version", SharedConstants.getCurrentVersion().name());
+        minecraft.append("Protocol", SharedConstants.getCurrentVersion().protocolVersion());
+        platform.add(minecraft);
+
+        DataReport mods = new DataReport("Mods");
+        for (ModContainer container : FabricLoader.getInstance().getAllMods()) {
+            ModMetadata metadata = container.getMetadata();
+            mods.append(metadata.getId(), metadata.getName() + " " + metadata.getVersion().getFriendlyString());
+        }
+        platform.add(mods);
+
+        DataReport worlds = new DataReport("Worlds");
+        MinecraftServer current = currentServer();
+        if (current == null) {
+            worlds.append("Status", "无数据来源");
+        } else {
+            for (ServerLevel level : current.getAllLevels()) {
+                com.sk89q.worldedit.world.World world = FabricWorlds.of(level);
+                String name = world != null ? world.getName() : level.dimension().identifier().toString();
+                worlds.append(name, "loaded");
+            }
+        }
+        platform.add(worlds);
+        report.add(platform);
+
+        DataReport scheduler = new DataReport("Scheduler");
+        List<Task<?>> tasks = WorldGuard.getInstance().getSupervisor().getTasks();
+        if (tasks.isEmpty()) {
+            scheduler.append("Status", "无数据来源");
+        } else {
+            for (Task<?> task : tasks) {
+                scheduler.append(task.getName(), task.getState().name());
+            }
+        }
+        report.add(scheduler);
+
+        DataReport performance = new DataReport("Performance");
+        performance.append("Status", "无数据来源");
+        report.add(performance);
     }
 
     @Override

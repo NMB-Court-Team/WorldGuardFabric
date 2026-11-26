@@ -31,6 +31,7 @@
     },
     "mixins": [
         "worldguardfabric.mixins.json",
+        "worldguardfabric.helper.mixins.json",
         {
             "config": "worldguardfabric.client.mixins.json",
             "environment": "client"
@@ -41,6 +42,6 @@
         "fabric-language-kotlin": ">=${kotlin_loader_version}",
         "fabric-api": "*",
         "minecraft": "${minecraft_version}",
-        "fastasyncworldedit": ">=7.4.5"
+        "fastasyncworldedit": ">=${fawe_version}"
     }
 }

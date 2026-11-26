@@ -31,6 +31,7 @@ import com.sk89q.worldguard.protection.flags.Flags;
 import com.sk89q.worldguard.protection.flags.StateFlag;
 import com.sk89q.worldguard.protection.regions.RegionQuery;
 import net.minecraft.core.BlockPos;
+import net.minecraft.world.level.block.Blocks;
 import net.minecraft.core.Direction;
 import net.minecraft.server.level.ServerLevel;
 import net.minecraft.server.level.ServerPlayer;
@@ -101,13 +102,16 @@ public final class FabricProtectionChecks {
     /**
      * 过滤爆炸将要破坏的方块列表，并按来源决定是否整次取消破块。
      *
-     * <p>火球、风弹、凋灵和凋灵头颅在「不产生爆炸」时清空列表；整次爆炸是否取消由
+     * <p>暂停期间，待破坏列表非空时清空整份列表。粒子出现在爆炸来源的位置；没有来源时用列表第一格。
+     * 火球、风弹、凋灵和凋灵头颅在「不产生爆炸」时清空列表；整次爆炸是否取消由
      * {@link #cancelExplosionEntirely} 决定。只禁止破块的配置也清空列表。实体是否受伤
      * 由 {@link #cancelExplosionEntityDamage} 决定：区域未启用时不取消；
      * {@code regions.explosion-flags-block-entity-damage} 为 false 时，只有烟花的
      * {@code firework-damage} 为拒绝才取消。区域启用时，方块要让 {@code block-break}
      * 的 {@code testBuild} 通过，来源爆炸 flag 还要不是拒绝；爆炸 flag 未设置不算拒绝。
-     * 来源不明的爆炸使用 {@code other-explosion}。</p>
+     * 来源不明的爆炸使用 {@code other-explosion}。
+     * {@code regions.nether-portal-protection} 为 {@code true} 时，下界传送门方块先从列表里拿掉，
+     * 与区域是否启用无关。</p>
      *
      * @param level     服务端世界
      * @param source    爆炸来源实体，可能为 {@code null}
@@ -118,10 +122,19 @@ public final class FabricProtectionChecks {
             return;
         }
         try {
+            if (com.sk89q.worldguard.fabric.util.FabricWorldRules.activityHalted()) {
+                BlockPos marker = source != null ? source.blockPosition() : positions.get(0);
+                com.sk89q.worldguard.fabric.util.FabricWorldRules.showHalt(level, marker);
+                positions.clear();
+                return;
+            }
             World world = toWorld(level);
             FabricWorldConfiguration config = worldConfig(world);
             if (config == null) {
                 return;
+            }
+            if (config.regionNetherPortalProtection) {
+                positions.removeIf(pos -> level.getBlockState(pos).is(Blocks.NETHER_PORTAL));
             }
             if (stopsExplosion(config, source) || stripsBlocks(config, source)) {
                 positions.clear();

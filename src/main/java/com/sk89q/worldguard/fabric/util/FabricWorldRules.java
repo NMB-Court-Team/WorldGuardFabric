@@ -15,14 +15,18 @@ import com.sk89q.worldguard.protection.association.RegionAssociable;
 import com.sk89q.worldguard.protection.regions.ProtectedRegion;
 import com.sk89q.worldguard.protection.regions.RegionQuery;
 import net.minecraft.core.BlockPos;
+import net.minecraft.core.Direction;
 import net.minecraft.core.registries.BuiltInRegistries;
+import net.minecraft.world.level.block.state.BlockState;
 import net.minecraft.network.protocol.game.ClientboundGameEventPacket;
 import net.minecraft.resources.Identifier;
 import net.minecraft.server.level.ServerLevel;
 import net.minecraft.server.level.ServerPlayer;
+import net.minecraft.world.Container;
 import net.minecraft.world.effect.MobEffectInstance;
 import net.minecraft.world.effect.MobEffects;
 import net.minecraft.world.entity.AreaEffectCloud;
+import net.minecraft.world.entity.EquipmentSlot;
 import net.minecraft.world.entity.Entity;
 import net.minecraft.world.entity.LivingEntity;
 import net.minecraft.world.entity.player.Player;
@@ -32,9 +36,12 @@ import net.minecraft.world.entity.vehicle.minecart.AbstractMinecart;
 import net.minecraft.world.item.ItemStack;
 import net.minecraft.world.item.Items;
 import net.minecraft.world.level.Level;
+import net.minecraft.world.level.block.Blocks;
+import net.minecraft.world.level.block.HopperBlock;
 import net.minecraft.world.level.saveddata.WeatherData;
 
 import javax.annotation.Nullable;
+import java.util.Set;
 
 /**
  * 世界规则与方块类 flag 的判定入口，供 Mixin 调用。
@@ -49,18 +56,39 @@ public final class FabricWorldRules {
     }
 
     /**
-     * 判断是否应阻止火焰向周围蔓延。
+     * 判断是否应阻止火焰向周围蔓延，以及这次要烧的方块被烧毁。
+     *
+     * <p>{@code /stopfire} 置位该世界的内存开关后，邻接可燃方块不会被烧毁或换成火，
+     * 周围也不会按点燃概率出现新火。这次不显示边界粒子。
+     * {@code /allowfire} 清掉该开关。暂停仍在时，火焰检查仍先按暂停拒绝。
+     * {@code /wg reload} 会重建世界配置，这个内存开关回到未置位。
+     * {@code /halt-activity} 的暂停对所有世界生效，并显示边界粒子。
+     * {@code fire.disable-all-fire-spread} 为 {@code true} 时同样拦住烧毁和新火。
+     * {@code fire.disable-fire-spread-blocks} 非空时，名单里的方块既不接火也不被烧毁。
+     * 这两项与区域开关无关。名单之外仍只在 {@code fire-spread} 为拒绝时拦住。
+     * {@code regions.high-frequency-flags} 为 {@code false} 时也不跳过这次查询。
+     * 火自己变老和被雨熄灭不经过这里。</p>
      *
      * @param level 世界
-     * @param pos 火焰所在位置
+     * @param pos 将被蔓延或烧毁的方块
      * @return 需要阻止时返回 {@code true}
      */
     public static boolean denyFireSpread(Level level, BlockPos pos) {
+        if (level == null || level.isClientSide()) {
+            return false;
+        }
+        if (activityHalted()) {
+            showHalt(level, pos);
+            return true;
+        }
         WorldConfiguration config = config(level);
         if (config == null) {
             return false;
         }
-        if (config.disableFireSpread) {
+        if (config.fireSpreadDisableToggle || config.disableFireSpread) {
+            return true;
+        }
+        if (listed(config.disableFireSpreadBlocks, level.getBlockState(pos))) {
             return true;
         }
         return queryState(level, pos, Flags.FIRE_SPREAD) == StateFlag.State.DENY;
@@ -69,16 +97,30 @@ public final class FabricWorldRules {
     /**
      * 判断是否应阻止岩浆点燃周围的方块。
      *
+     * <p>{@code fire.disable-lava-fire-spread} 为 {@code true} 时全部拦住，与区域开关无关。
+     * 否则只在 {@code lava-fire} 为拒绝时拦住。
+     * {@code regions.high-frequency-flags} 为 {@code false} 时也不跳过这次查询。</p>
+     *
      * @param level 世界
      * @param pos 岩浆所在位置
      * @return 需要阻止时返回 {@code true}
      */
     public static boolean denyLavaFire(Level level, BlockPos pos) {
+        WorldConfiguration config = config(level);
+        if (config == null) {
+            return false;
+        }
+        if (config.preventLavaFire) {
+            return true;
+        }
         return queryState(level, pos, Flags.LAVA_FIRE) == StateFlag.State.DENY;
     }
 
     /**
      * 判断玩家是否可以用打火石点火。
+     *
+     * <p>{@code ignition.block-lighter} 为 {@code true} 时全部拦住，与区域开关无关。
+     * 否则仍按 {@code build} 和 {@code lighter} 判定。</p>
      *
      * @param level 世界
      * @param pos 点火位置
@@ -86,8 +128,12 @@ public final class FabricWorldRules {
      * @return 需要阻止时返回 {@code true}
      */
     public static boolean denyLighter(Level level, BlockPos pos, Player player) {
-        if (config(level) == null) {
+        WorldConfiguration config = config(level);
+        if (config == null) {
             return false;
+        }
+        if (config.blockLighter) {
+            return true;
         }
         LocalPlayer localPlayer = player instanceof net.minecraft.server.level.ServerPlayer serverPlayer
                 ? FabricPlayer.wrap(serverPlayer)
@@ -109,6 +155,10 @@ public final class FabricWorldRules {
     /**
      * 判断液体是否可以在该位置继续流动。
      *
+     * <p>{@code regions.protect-against-liquid-flow} 为 {@code true} 时查询水流或岩浆流标志。
+     * {@code regions.high-frequency-flags} 为 {@code true} 时也会做这次查询。
+     * 该键为 {@code false} 时不额外打开查询，液体是否受区域限制仍只看前一个键。</p>
+     *
      * @param level 世界
      * @param pos 液体位置
      * @param lava 是否为岩浆
@@ -119,7 +169,7 @@ public final class FabricWorldRules {
         if (config == null) {
             return false;
         }
-        if (!config.checkLiquidFlow) {
+        if (!config.checkLiquidFlow && !config.highFreqFlags) {
             return false;
         }
         StateFlag flag = lava ? Flags.LAVA_FLOW : Flags.WATER_FLOW;
@@ -129,23 +179,328 @@ public final class FabricWorldRules {
     /**
      * 判断是否应阻止该位置的结冰。
      *
+     * <p>{@code dynamics.disable-ice-formation} 为 {@code true} 时全部拦住，与区域开关无关。
+     * 否则只在 {@code ice-form} 为拒绝时拦住。霜冰不经过这里。</p>
+     *
      * @param level 世界
      * @param pos 将要变成冰的位置
      * @return 需要阻止时返回 {@code true}
      */
     public static boolean denyIceForm(Level level, BlockPos pos) {
+        WorldConfiguration config = config(level);
+        if (config == null) {
+            return false;
+        }
+        if (config.disableIceFormation) {
+            return true;
+        }
         return queryState(level, pos, Flags.ICE_FORM) == StateFlag.State.DENY;
     }
 
     /**
      * 判断是否应阻止该位置的积雪。
      *
+     * <p>{@code dynamics.disable-snow-formation} 为 {@code true} 时全部拦住，与区域开关无关。
+     * {@code dynamics.snow-fall-blocks} 非空时，只有落点下方的方块在名单里才能积雪；空名单不按白名单限制。
+     * 这两项都不成立时，只在 {@code snow-fall} 为拒绝时拦住。</p>
+     *
      * @param level 世界
      * @param pos 将要落雪的位置
      * @return 需要阻止时返回 {@code true}
      */
     public static boolean denySnowFall(Level level, BlockPos pos) {
+        WorldConfiguration config = config(level);
+        if (config == null) {
+            return false;
+        }
+        if (config.disableSnowFormation) {
+            return true;
+        }
+        if (config.allowedSnowFallOver != null && !config.allowedSnowFallOver.isEmpty()
+                && !listed(config.allowedSnowFallOver, level.getBlockState(pos.below()))) {
+            return true;
+        }
         return queryState(level, pos, Flags.SNOW_FALL) == StateFlag.State.DENY;
+    }
+
+    /**
+     * 判断是否应阻止霜冰化成水。
+     *
+     * <p>只在 {@code frosted-ice-melt} 为拒绝时返回 {@code true}。未设置和允许都不拦截。
+     * 年龄增加不经过这里。普通冰的 {@code ice-melt} 另算。</p>
+     *
+     * @param level 世界
+     * @param pos 霜冰位置
+     * @return 需要阻止时返回 {@code true}
+     */
+    public static boolean denyFrostedIceMelt(Level level, BlockPos pos) {
+        return deniesFlag(level, pos, null, Flags.FROSTED_ICE_MELT);
+    }
+
+    /**
+     * 判断是否应阻止水变成霜冰。
+     *
+     * <p>只在 {@code frosted-ice-form} 被明确设为拒绝时返回 {@code true}。
+     * 未设置时不干预。</p>
+     *
+     * @param level 世界
+     * @param pos 将要变成霜冰的位置
+     * @return 需要阻止时返回 {@code true}
+     */
+    public static boolean denyFrostedIceForm(Level level, BlockPos pos) {
+        return deniesFlag(level, pos, null, Flags.FROSTED_ICE_FORM);
+    }
+
+    /**
+     * 判断是否应阻止蘑菇扩散或长成巨型蘑菇。
+     *
+     * <p>客户端返回 {@code false}。服务端上，{@code dynamics.disable-mushroom-spread} 为 {@code true} 时返回 {@code true}，与区域开关无关。
+     * 该配置为 {@code false} 时，只在区域启用且 {@code mushroom-growth} 为拒绝时返回 {@code true}。</p>
+     *
+     * @param level 世界
+     * @param pos 蘑菇或将要长出蘑菇的位置
+     * @return 需要阻止时返回 {@code true}
+     */
+    public static boolean denyMushroomGrowth(Level level, BlockPos pos) {
+        WorldConfiguration config = config(level);
+        if (config == null) {
+            return false;
+        }
+        return deniesConfiguredGrief(level, pos, config.disableMushroomSpread, Flags.MUSHROOMS);
+    }
+
+    /**
+     * 判断是否应阻止菌丝的这次随机刻。
+     *
+     * <p>客户端返回 {@code false}。服务端上，{@code dynamics.disable-mycelium-spread} 为 {@code true} 时返回 {@code true}，与区域开关无关。
+     * 该配置为 {@code false} 时，只在区域启用且 {@code mycelium-spread} 为拒绝时返回 {@code true}。
+     * 调用方会取消整次随机刻，蔓延和不能存活时退化成泥土都不发生。</p>
+     *
+     * @param level 世界
+     * @param pos 菌丝位置
+     * @return 需要阻止时返回 {@code true}
+     */
+    public static boolean denyMyceliumSpread(Level level, BlockPos pos) {
+        WorldConfiguration config = config(level);
+        if (config == null) {
+            return false;
+        }
+        return deniesConfiguredGrief(level, pos, config.disableMyceliumSpread, Flags.MYCELIUM_SPREAD);
+    }
+
+    /**
+     * 判断是否应阻止幽匿蔓延。
+     *
+     * <p>客户端返回 {@code false}。服务端上，{@code dynamics.disable-sculk-growth} 为 {@code true} 时返回 {@code true}，与区域开关无关。
+     * 该配置为 {@code false} 时，只在区域启用且 {@code sculk-growth} 为拒绝时返回 {@code true}。
+     * 世界生成中的游标由调用方在调用本方法之前返回，不会进入这里。</p>
+     *
+     * @param level 世界
+     * @param pos 游标所在位置
+     * @return 需要阻止时返回 {@code true}
+     */
+    public static boolean denySculkGrowth(Level level, BlockPos pos) {
+        WorldConfiguration config = config(level);
+        if (config == null) {
+            return false;
+        }
+        return deniesConfiguredGrief(level, pos, config.disableSculkGrowth, Flags.SCULK_GROWTH);
+    }
+
+    /**
+     * 判断是否应阻止耕地在随机刻里干成泥土。
+     *
+     * <p>客户端返回 {@code false}。服务端上，{@code dynamics.disable-soil-dehydration} 为 {@code true} 时返回 {@code true}，与区域开关无关。
+     * 该配置为 {@code false} 时，只在区域启用且 {@code soil-dry} 为拒绝时返回 {@code true}。
+     * 玩家和其他生物踩踏不经过这里。</p>
+     *
+     * @param level 世界
+     * @param pos 耕地位置
+     * @return 需要阻止时返回 {@code true}
+     */
+    public static boolean denySoilDry(Level level, BlockPos pos) {
+        WorldConfiguration config = config(level);
+        if (config == null) {
+            return false;
+        }
+        return deniesConfiguredGrief(level, pos, config.disableSoilDehydration, Flags.SOIL_DRY);
+    }
+
+    /**
+     * 判断是否应阻止耕地湿度变化。
+     *
+     * <p>客户端返回 {@code false}。服务端上，{@code dynamics.disable-soil-moisture-change} 为 {@code true} 时返回 {@code true}，与区域开关无关。
+     * 该配置为 {@code false} 时，只在区域启用且 {@code moisture-change} 为拒绝时返回 {@code true}。
+     * 湿度增加和减少都算。干成泥土不经过这里。</p>
+     *
+     * @param level 世界
+     * @param pos 耕地位置
+     * @return 需要阻止时返回 {@code true}
+     */
+    public static boolean denyMoistureChange(Level level, BlockPos pos) {
+        WorldConfiguration config = config(level);
+        if (config == null) {
+            return false;
+        }
+        return deniesConfiguredGrief(level, pos, config.disableSoilMoistureChange, Flags.MOISTURE_CHANGE);
+    }
+
+    /**
+     * 判断是否应阻止珊瑚缺水后变成死亡珊瑚。
+     *
+     * <p>客户端返回 {@code false}。服务端上，{@code dynamics.disable-coral-block-fade} 为 {@code true} 时返回 {@code true}，与区域开关无关。
+     * 该配置为 {@code false} 时，只在区域启用且 {@code coral-fade} 为拒绝时返回 {@code true}。</p>
+     *
+     * @param level 世界
+     * @param pos 珊瑚位置
+     * @return 需要阻止时返回 {@code true}
+     */
+    public static boolean denyCoralFade(Level level, BlockPos pos) {
+        WorldConfiguration config = config(level);
+        if (config == null) {
+            return false;
+        }
+        return deniesConfiguredGrief(level, pos, config.disableCoralBlockFade, Flags.CORAL_FADE);
+    }
+
+    /**
+     * 判断是否应阻止铜块随时间氧化。
+     *
+     * <p>客户端返回 {@code false}。服务端上，{@code dynamics.disable-copper-block-fade} 为 {@code true} 时返回 {@code true}，与区域开关无关。
+     * 该配置为 {@code false} 时，只在区域启用且 {@code copper-fade} 为拒绝时返回 {@code true}。
+     * 雷击清理铜锈不经过这里。</p>
+     *
+     * @param level 世界
+     * @param pos 铜块位置
+     * @return 需要阻止时返回 {@code true}
+     */
+    public static boolean denyCopperFade(Level level, BlockPos pos) {
+        WorldConfiguration config = config(level);
+        if (config == null) {
+            return false;
+        }
+        return deniesConfiguredGrief(level, pos, config.disableCopperBlockFade, Flags.COPPER_FADE);
+    }
+
+    /**
+     * 判断是否应阻止岩浆遇水变成石头、黑曜石或圆石。
+     *
+     * <p>客户端返回 {@code false}。服务端上，{@code dynamics.disable-lava-harden} 为 {@code true} 时返回 {@code true}，与区域开关无关。
+     * 该配置为 {@code false} 时，只在区域启用且 {@code lava-harden} 为拒绝时返回 {@code true}。
+     * 蓝冰与灵魂土把岩浆变成玄武岩不经过这里。</p>
+     *
+     * @param level 世界
+     * @param pos 将要硬化的位置
+     * @return 需要阻止时返回 {@code true}
+     */
+    public static boolean denyLavaHarden(Level level, BlockPos pos) {
+        WorldConfiguration config = config(level);
+        if (config == null) {
+            return false;
+        }
+        return deniesConfiguredGrief(level, pos, config.disableLavaHarden, Flags.LAVA_HARDEN);
+    }
+
+    /**
+     * 判断岩浆是否不能流到这个位置。
+     *
+     * <p>{@code fire.lava-spread-blocks} 为空时不限制。非空时，只有目标下方的方块在名单里才允许蔓延。
+     * 遇水硬化不经过这里。</p>
+     *
+     * @param level 世界
+     * @param pos 岩浆将要流到的位置
+     * @return 需要阻止时返回 {@code true}
+     */
+    public static boolean denyLavaSpread(Level level, BlockPos pos) {
+        WorldConfiguration config = config(level);
+        if (config == null || config.allowedLavaSpreadOver == null || config.allowedLavaSpreadOver.isEmpty()) {
+            return false;
+        }
+        return !listed(config.allowedLavaSpreadOver, level.getBlockState(pos.below()));
+    }
+
+    /**
+     * 判断这次雷击是否应整体取消。
+     *
+     * <p>{@code lightning} 为拒绝，或落点、落点下方的方块在
+     * {@code weather.prevent-lightning-strike-blocks} 里时返回 {@code true}。
+     * 取消后不引火、不命中生物、不给避雷针充能，也不清理铜锈。
+     * 未设置该标志时不因标志拦截。</p>
+     *
+     * @param level 世界
+     * @param pos 闪电所在方块
+     * @return 需要取消这次雷击时返回 {@code true}
+     */
+    public static boolean denyLightningStrike(Level level, BlockPos pos) {
+        if (deniesFlag(level, pos, null, Flags.LIGHTNING)) {
+            return true;
+        }
+        WorldConfiguration config = config(level);
+        if (config == null) {
+            return false;
+        }
+        return listed(config.disallowedLightningBlocks, level.getBlockState(pos))
+                || listed(config.disallowedLightningBlocks, level.getBlockState(pos.below()));
+    }
+
+    /**
+     * 判断雷击是否不应在该位置引火。
+     *
+     * <p>{@code weather.disable-lightning-strike-fire} 为 {@code true} 时不引火，生物仍会被命中。
+     * {@code lightning} 为拒绝或落点在阻止名单里时，引火同样不发生。</p>
+     *
+     * @param level 世界
+     * @param pos 闪电所在方块
+     * @return 需要阻止引火时返回 {@code true}
+     */
+    public static boolean denyLightningFire(Level level, BlockPos pos) {
+        WorldConfiguration config = config(level);
+        if (config != null && config.preventLightningFire) {
+            return true;
+        }
+        return denyLightningStrike(level, pos);
+    }
+
+    /**
+     * 判断猪是否不应被雷劈成僵尸猪灵。
+     *
+     * <p>只看 {@code weather.disable-pig-zombification}。为 {@code true} 时不转化，雷击伤害仍在。
+     * 与区域开关无关。</p>
+     *
+     * @param level 世界
+     * @return 需要阻止转化时返回 {@code true}
+     */
+    public static boolean denyPigZap(Level level) {
+        WorldConfiguration config = config(level);
+        return config != null && config.disablePigZap;
+    }
+
+    /**
+     * 判断村民是否不应被雷劈成女巫。
+     *
+     * <p>只看 {@code weather.disable-villager-witchification}。为 {@code true} 时不转化，雷击伤害仍在。
+     * 与区域开关无关。</p>
+     *
+     * @param level 世界
+     * @return 需要阻止转化时返回 {@code true}
+     */
+    public static boolean denyVillagerZap(Level level) {
+        WorldConfiguration config = config(level);
+        return config != null && config.disableVillagerZap;
+    }
+
+    /**
+     * 判断苦力怕是否不应被雷劈成高压苦力怕。
+     *
+     * <p>只看 {@code weather.disable-powered-creepers}。为 {@code true} 时不充电，雷击伤害仍在。
+     * 与区域开关无关。</p>
+     *
+     * @param level 世界
+     * @return 需要阻止充电时返回 {@code true}
+     */
+    public static boolean denyCreeperPower(Level level) {
+        WorldConfiguration config = config(level);
+        return config != null && config.disableCreeperPower;
     }
 
     /**
@@ -446,6 +801,105 @@ public final class FabricWorldRules {
     }
 
     /**
+     * 判断末影龙是否应留下这个方块。
+     *
+     * <p>{@code mobs.block-enderdragon-block-damage} 为 true 时，整个世界都不拆。
+     * 否则只在区域启用且 {@code enderdragon-block-damage} 为拒绝时留下。
+     * 未设置不拦截。生物破坏规则关闭时，原版本身就不会拆。</p>
+     *
+     * @param level 世界
+     * @param pos 将要被拆掉的方块
+     * @return 需要留下方块时返回 {@code true}
+     */
+    public static boolean denyDragonBlockDamage(Level level, BlockPos pos) {
+        WorldConfiguration config = config(level);
+        if (config == null) {
+            return false;
+        }
+        return deniesConfiguredGrief(level, pos, config.blockEnderDragonBlockDamage, Flags.ENDERDRAGON_BLOCK_DAMAGE);
+    }
+
+    /**
+     * 判断末影龙死亡时是否应跳过退出传送门。
+     *
+     * <p>只看 {@code mobs.block-enderdragon-portal-creation}。调用方只在龙死亡放置传送门时使用。
+     * 重生、中止重生和缺门补放不经过这里。龙蛋和折跃门也不经过这里。</p>
+     *
+     * @param level 末地
+     * @return 需要跳过传送门时返回 {@code true}
+     */
+    public static boolean denyDragonPortal(ServerLevel level) {
+        WorldConfiguration config = config(level);
+        return config != null && config.blockEnderDragonPortalCreation;
+    }
+
+    /**
+     * 判断末影人是否应停止这次拿起或放下。
+     *
+     * <p>{@code mobs.disable-enderman-griefing} 为 true 时，整个世界都不搬。
+     * 否则只在区域启用且 {@code enderman-grief} 为拒绝时停止。未设置不拦截。
+     * 拿起被拒绝时方块留在原地，末影人也不进入携带状态。
+     * 放下被拒绝时不写入方块，末影人继续携带原来的方块。</p>
+     *
+     * @param level 世界
+     * @param pos 拿起或放下的位置
+     * @return 需要停止这次搬动时返回 {@code true}
+     */
+    public static boolean denyEndermanGrief(Level level, BlockPos pos) {
+        WorldConfiguration config = config(level);
+        if (config == null) {
+            return false;
+        }
+        return deniesConfiguredGrief(level, pos, config.disableEndermanGriefing, Flags.ENDER_BUILD);
+    }
+
+    /**
+     * 判断雪傀儡是否应跳过这一格雪。
+     *
+     * <p>{@code mobs.disable-snowman-trails} 为 true 时，整个世界都不放雪。
+     * 否则只在区域启用且 {@code snowman-trails} 为拒绝时跳过。未设置不拦截。
+     * 生物破坏规则关闭时，原版本身就不会放雪。</p>
+     *
+     * @param level 世界
+     * @param pos 将要放雪的位置
+     * @return 需要跳过时返回 {@code true}
+     */
+    public static boolean denySnowmanTrail(Level level, BlockPos pos) {
+        WorldConfiguration config = config(level);
+        if (config == null) {
+            return false;
+        }
+        return deniesConfiguredGrief(level, pos, config.disableSnowmanTrails, Flags.SNOWMAN_TRAILS);
+    }
+
+    /**
+     * 判断劫掠兽是否应留下树叶或作物。
+     *
+     * <p>只在区域启用且 {@code ravager-grief} 为拒绝时留下。未设置不拦截。
+     * 没有对应的世界配置。生物破坏规则关闭时，原版本身就不会破坏。</p>
+     *
+     * @param level 世界
+     * @param pos 树叶或作物的位置
+     * @return 需要留下时返回 {@code true}
+     */
+    public static boolean denyRavagerGrief(Level level, BlockPos pos) {
+        return deniesFlag(level, pos, null, Flags.RAVAGER_RAVAGE);
+    }
+
+    /**
+     * 判断僵尸是否应留下这扇门。
+     *
+     * <p>只看 {@code mobs.block-zombie-door-destruction}。卫道士等其他拆门生物不经过这里。</p>
+     *
+     * @param level 世界
+     * @return 需要留下门时返回 {@code true}
+     */
+    public static boolean denyZombieDoor(Level level) {
+        WorldConfiguration config = config(level);
+        return config != null && config.blockZombieDoorDestruction;
+    }
+
+    /**
      * 判断右键方块是否因交互白名单而直接放行。
      *
      * @param level 世界
@@ -626,6 +1080,250 @@ public final class FabricWorldRules {
     }
 
     /**
+     * 判断饱食度带来的自然回血是否应取消。
+     *
+     * <p>{@code default.disable-health-regain} 为 {@code true} 时，该世界内不回血，
+     * 与区域开关和绕过都无关。否则只在区域启用、玩家没有绕过、且
+     * {@code natural-health-regen} 为拒绝时取消。未设置和允许都不取消。</p>
+     *
+     * @param player 正在结算饥饿的玩家
+     * @return 需要取消这次治疗时返回 {@code true}
+     */
+    public static boolean denyHealthRegen(ServerPlayer player) {
+        Level level = player.level();
+        if (level.isClientSide()) {
+            return false;
+        }
+        WorldConfiguration config = config(level);
+        if (config == null) {
+            return false;
+        }
+        if (config.disableHealthRegain) {
+            return true;
+        }
+        if (!config.useRegions) {
+            return false;
+        }
+        try {
+            LocalPlayer localPlayer = FabricPlayer.wrap(player);
+            if (WorldGuard.getInstance().getPlatform().getSessionManager()
+                    .hasBypass(localPlayer, localPlayer.getWorld())) {
+                return false;
+            }
+            return deniesFlag(level, player.blockPosition(), player, Flags.HEALTH_REGEN);
+        } catch (RuntimeException e) {
+            return false;
+        }
+    }
+
+    /**
+     * 戴着雕刻南瓜的玩家在水下是否应保持呼吸。
+     *
+     * <p>只在 {@code default.pumpkin-scuba} 为 {@code true} 时成立。头盔必须是雕刻南瓜。
+     * 配置为 {@code false} 或平台未就绪时返回 {@code false}，溺水仍按原版计算。</p>
+     *
+     * @param player 玩家
+     * @return 应视为可以在水下呼吸时返回 {@code true}
+     */
+    public static boolean pumpkinScuba(ServerPlayer player) {
+        WorldConfiguration config = config(player.level());
+        if (config == null || !config.pumpkinScuba) {
+            return false;
+        }
+        return player.getItemBySlot(EquipmentSlot.HEAD).is(Items.CARVED_PUMPKIN);
+    }
+
+    /**
+     * 判断这次漏斗搬运是否应取消。
+     *
+     * <p>{@code event-handling.ignore-hopper-item-move-events} 为 {@code true}，
+     * 区域未启用，或漏斗被红石关掉时，不取消。冷却中的漏斗由调用方跳过。
+     * 漏斗输出方向上的位置，或正上方的位置，{@code chest-access} 或 {@code build}
+     * 为拒绝时取消。此时 {@code event-handling.break-hoppers-on-denied-move}
+     * 为 {@code true} 会拆掉漏斗并掉落它和里面的物品。未设置和允许都不取消。
+     * 漏斗是空的时不看输出方向；漏斗已满时不看上方。</p>
+     *
+     * @param level 世界
+     * @param pos 漏斗位置
+     * @param state 漏斗方块状态
+     * @param hopper 漏斗容器
+     * @return 需要取消这次搬运时返回 {@code true}
+     */
+    public static boolean denyHopperMove(Level level, BlockPos pos, BlockState state, Container hopper) {
+        if (level.isClientSide() || hopper == null || !state.hasProperty(HopperBlock.FACING)) {
+            return false;
+        }
+        WorldConfiguration config = config(level);
+        if (config == null || config.ignoreHopperMoveEvents || !config.useRegions) {
+            return false;
+        }
+        if (!state.getValue(HopperBlock.ENABLED)) {
+            return false;
+        }
+        boolean empty = true;
+        boolean full = true;
+        for (int slot = 0; slot < hopper.getContainerSize(); slot++) {
+            ItemStack stack = hopper.getItem(slot);
+            if (!stack.isEmpty()) {
+                empty = false;
+            }
+            if (stack.isEmpty() || stack.getCount() < stack.getMaxStackSize()) {
+                full = false;
+            }
+        }
+        boolean denied = (!empty && deniesHopperSpot(level, pos.relative(state.getValue(HopperBlock.FACING))))
+                || (!full && deniesHopperSpot(level, pos.above()));
+        if (!denied) {
+            return false;
+        }
+        if (config.breakDeniedHoppers && level instanceof ServerLevel serverLevel) {
+            serverLevel.destroyBlock(pos, true);
+        }
+        return true;
+    }
+
+    /**
+     * 该世界是否应停止消耗物品耐久。
+     *
+     * <p>{@code protection.item-durability} 为 {@code false} 时返回 {@code true}。
+     * 默认 {@code true} 时返回 {@code false}，耐久仍按原版扣除。与区域开关无关。
+     * 本方法不区分游戏模式。配置为 {@code true} 时不取消，创造模式的无限材料随后由原版跳过。</p>
+     *
+     * @param level 世界
+     * @return 需要跳过耐久扣除时返回 {@code true}
+     */
+    public static boolean keepItemDurability(Level level) {
+        if (level == null || level.isClientSide()) {
+            return false;
+        }
+        WorldConfiguration config = config(level);
+        return config != null && !config.itemDurability;
+    }
+
+    /**
+     * 清掉玩家背包和末影箱里的无限堆叠。
+     *
+     * <p>只在 {@code protection.remove-infinite-stacks} 为 {@code true} 时检查。
+     * 数量大于该物品最大堆叠时换成空物品。数量小于等于 0 时原版已经视为空物品，这里不会再改。
+     * 普通堆叠不动。容器槽位由槽位写入时另行清除。</p>
+     *
+     * @param player 玩家
+     */
+    public static void clearInfiniteStacks(ServerPlayer player) {
+        WorldConfiguration config = config(player.level());
+        if (config == null || !config.removeInfiniteStacks) {
+            return;
+        }
+        clearInfinite(player.getInventory());
+        clearInfinite(player.getEnderChestInventory());
+    }
+
+    /**
+     * 这次写入的物品是否应被视为无限堆叠并清掉。
+     *
+     * @param level 容器所在世界
+     * @param stack 将要写入的物品
+     * @return 配置开启且该堆叠无限时返回 {@code true}
+     */
+    public static boolean stripInfiniteStack(Level level, ItemStack stack) {
+        if (level == null || level.isClientSide()) {
+            return false;
+        }
+        WorldConfiguration config = config(level);
+        return config != null && config.removeInfiniteStacks && isInfinite(stack);
+    }
+
+    /**
+     * 沙砾或沙子是否应留在原地、不因重力下落。
+     *
+     * <p>暂停期间，沙砾、沙子和红沙都不下落，并向该世界里的玩家显示边界粒子。
+     * 暂停关掉后，{@code physics.no-physics-gravel} 只作用于沙砾，
+     * {@code physics.no-physics-sand} 作用于沙子和红沙。其它会下落的方块不受影响。</p>
+     *
+     * @param level 世界
+     * @param pos 方块坐标。暂停时用来显示边界粒子
+     * @param state 方块状态，用来区分沙砾、沙子和红沙
+     * @return 需要取消下落时返回 {@code true}
+     */
+    public static boolean denyFalling(Level level, BlockPos pos, BlockState state) {
+        if (level == null || level.isClientSide() || state == null) {
+            return false;
+        }
+        boolean gravel = state.is(Blocks.GRAVEL);
+        boolean sand = state.is(Blocks.SAND) || state.is(Blocks.RED_SAND);
+        if (!gravel && !sand) {
+            return false;
+        }
+        if (activityHalted()) {
+            showHalt(level, pos);
+            return true;
+        }
+        WorldConfiguration config = config(level);
+        if (config == null) {
+            return false;
+        }
+        if (gravel) {
+            return config.noPhysicsGravel;
+        }
+        return config.noPhysicsSand;
+    }
+
+    /**
+     * 是否禁止把梯子放在另一架梯子上方。
+     *
+     * <p>只在 {@code physics.vine-like-rope-ladders} 为 {@code true}，
+     * 且要放的是梯子、正下方已经是梯子时返回 {@code true}。与区域开关无关。</p>
+     *
+     * @param level 世界
+     * @param pos 梯子将要占据的位置
+     * @param block 要放置的方块
+     * @return 需要取消这次放置时返回 {@code true}
+     */
+    public static boolean denyRopeLadder(Level level, BlockPos pos, net.minecraft.world.level.block.Block block) {
+        if (level.isClientSide() || block != Blocks.LADDER) {
+            return false;
+        }
+        WorldConfiguration config = config(level);
+        return config != null && config.ropeLadders && level.getBlockState(pos.below()).is(Blocks.LADDER);
+    }
+
+    /**
+     * 水流是否不应冲毁这个方块。
+     *
+     * <p>{@code physics.disable-water-damage-blocks} 非空，且目标方块在名单里时返回 {@code true}。
+     * 空名单不额外保护。空气不保护。岩浆不经过这里。</p>
+     *
+     * @param level 世界
+     * @param state 水流将要替换的方块
+     * @return 需要让水流停在这个方块外面时返回 {@code true}
+     */
+    public static boolean denyWaterDamage(Level level, BlockState state) {
+        if (level.isClientSide() || state.isAir()) {
+            return false;
+        }
+        WorldConfiguration config = config(level);
+        return config != null && listed(config.preventWaterDamage, state);
+    }
+
+    /**
+     * 下界传送门是否可以在主世界和下界以外形成。
+     *
+     * <p>{@code physics.allow-portal-anywhere} 为 {@code true} 时返回 {@code true}，
+     * 只要有合格的黑曜石框就可以生成传送门。为 {@code false} 时返回 {@code false}，
+     * 仍只允许主世界和下界。</p>
+     *
+     * @param level 世界
+     * @return 应跳过维度限制时返回 {@code true}
+     */
+    public static boolean allowPortalAnywhere(Level level) {
+        if (level.isClientSide()) {
+            return false;
+        }
+        WorldConfiguration config = config(level);
+        return config != null && config.allowPortalAnywhere;
+    }
+
+    /**
      * 应用世界级天气规则，必要时接管原版的天气推进。
      *
      * @param level 世界
@@ -645,7 +1343,8 @@ public final class FabricWorldRules {
         boolean wasRaining = level.isRaining();
         boolean wasThundering = level.isThundering();
 
-        // 先算出目标状态：禁止天气时压成晴天，常雨/常雷优先，其余保持现状。
+        // 常雷优先并同时下雨。常雨优先但会把打雷关掉。禁止天气时雨和雷都关掉。
+        // 只有未被这些规则指定的降雨保持当前值；打雷不会保持当前值。
         boolean targetRaining = config.alwaysRaining || config.alwaysThundering;
         if (!targetRaining && !config.disableWeather) {
             targetRaining = wasRaining;
@@ -693,6 +1392,69 @@ public final class FabricWorldRules {
         }
     }
 
+    /**
+     * 暂停是否正在拒绝新的活动。
+     *
+     * <p>{@code /halt-activity confirm} 置位，{@code -c} 清除。平台未就绪时返回 {@code false}。</p>
+     *
+     * @return 暂停生效时返回 {@code true}
+     */
+    public static boolean activityHalted() {
+        try {
+            if (!(WorldGuard.getInstance().getPlatform() instanceof FabricWorldGuardPlatform platform)) {
+                return false;
+            }
+            return platform.getGlobalStateManager().activityHaltToggle;
+        } catch (RuntimeException e) {
+            return false;
+        }
+    }
+
+    /**
+     * 暂停期间是否拒绝这次生物生成。
+     *
+     * <p>玩家、盔甲架和杂项实体不拒绝。区块加载和维度传送到不了这里。
+     * 拒绝时按生成位置向该世界里的玩家显示边界粒子。</p>
+     *
+     * @param event 生成事件
+     * @return 需要取消这次生成时返回 {@code true}
+     */
+    public static boolean denyHaltedSpawn(com.sk89q.worldguard.fabric.event.entity.SpawnEntityEvent event) {
+        if (event == null || !activityHalted() || !com.sk89q.worldguard.fabric.FabricSpawnPolicy.isCheckedMob(event)) {
+            return false;
+        }
+        Location target = event.getTarget();
+        if (target != null && target.getExtent() instanceof com.sk89q.worldedit.world.World world) {
+            ServerLevel level = FabricWorldGuardPlatform.toNativeWorld(world);
+            if (level != null) {
+                showHalt(level, BlockPos.containing(target.getX(), target.getY(), target.getZ()));
+            }
+        }
+        return true;
+    }
+
+    /**
+     * 暂停拒绝时，向该世界里的每名玩家显示边界粒子。
+     *
+     * <p>粒子是否出现仍由 {@code use-particle-effects} 决定。没有玩家或位置无法转换时不生成粒子。</p>
+     *
+     * @param level 世界
+     * @param pos 被拒绝的位置
+     */
+    public static void showHalt(Level level, BlockPos pos) {
+        if (!(level instanceof ServerLevel serverLevel) || pos == null) {
+            return;
+        }
+        com.sk89q.worldedit.world.World world = FabricWorlds.of(level);
+        if (world == null) {
+            return;
+        }
+        Location location = new Location(world, pos.getX() + 0.5, pos.getY(), pos.getZ() + 0.5);
+        for (ServerPlayer player : serverLevel.players()) {
+            com.sk89q.worldguard.fabric.FabricBoundaryEffects.show(player, location);
+        }
+    }
+
     private static WorldConfiguration config(Level level) {
         com.sk89q.worldedit.world.World world = FabricWorlds.of(level);
         return world == null ? null : config(world);
@@ -735,6 +1497,88 @@ public final class FabricWorldRules {
     private static Location location(Level level, BlockPos pos) {
         com.sk89q.worldedit.world.World world = FabricWorlds.of(level);
         return new Location(world, pos.getX() + 0.5, pos.getY(), pos.getZ() + 0.5);
+    }
+
+    /**
+     * 方块标识是否在配置名单里。
+     *
+     * @param ids 配置里的方块标识，形如 {@code minecraft:stone}。空名单或 {@code null} 不算命中
+     * @param state 要核对的方块
+     * @return 标识在名单中时返回 {@code true}
+     */
+    private static boolean listed(Set<String> ids, BlockState state) {
+        if (ids == null || ids.isEmpty() || state == null) {
+            return false;
+        }
+        Identifier id = BuiltInRegistries.BLOCK.getKey(state.getBlock());
+        return id != null && ids.contains(id.toString());
+    }
+
+    /**
+     * 非成员在该位置的 {@code chest-access} 或 {@code build} 为拒绝时返回 {@code true}。
+     * 未设置和允许都返回 {@code false}。查询失败时返回 {@code false}。
+     *
+     * @param level 世界
+     * @param pos 漏斗要读取或写入的位置
+     * @return 这次搬运应被拒绝时返回 {@code true}
+     */
+    private static boolean deniesHopperSpot(Level level, BlockPos pos) {
+        RegionQuery query = query();
+        if (query == null) {
+            return false;
+        }
+        try {
+            RegionAssociable associable = Associables.constant(Association.NON_MEMBER);
+            Location location = location(level, pos);
+            if (query.queryState(location, associable, Flags.CHEST_ACCESS) == StateFlag.State.DENY) {
+                return true;
+            }
+            return query.queryState(location, associable, Flags.BUILD) == StateFlag.State.DENY;
+        } catch (RuntimeException e) {
+            return false;
+        }
+    }
+
+    /**
+     * 把容器里数量大于最大堆叠的物品换成空物品。数量小于等于 0 的空物品不动。
+     *
+     * @param container 玩家背包、末影箱或其它容器
+     */
+    private static void clearInfinite(Container container) {
+        for (int slot = 0; slot < container.getContainerSize(); slot++) {
+            if (isInfinite(container.getItem(slot))) {
+                container.setItem(slot, ItemStack.EMPTY);
+            }
+        }
+    }
+
+    /**
+     * 数量大于最大堆叠时视为无限堆叠。空物品，以及数量小于等于 0 的堆叠，返回 {@code false}。
+     *
+     * @param stack 物品
+     * @return 是无限堆叠时返回 {@code true}
+     */
+    private static boolean isInfinite(ItemStack stack) {
+        return stack != null && !stack.isEmpty() && stack.getCount() > stack.getMaxStackSize();
+    }
+
+    /**
+     * 客户端返回 {@code false}。服务端上，世界配置要求拒绝，或区域启用且该位置的标志为拒绝时返回 {@code true}。
+     *
+     * @param level 世界
+     * @param pos 行为发生的位置
+     * @param worldDenied 对应世界配置为 {@code true}
+     * @param flag 同一行为的区域标志
+     * @return 需要取消这次行为时返回 {@code true}
+     */
+    private static boolean deniesConfiguredGrief(Level level, BlockPos pos, boolean worldDenied, StateFlag flag) {
+        if (level.isClientSide()) {
+            return false;
+        }
+        if (worldDenied) {
+            return true;
+        }
+        return deniesFlag(level, pos, null, flag);
     }
 
     /**

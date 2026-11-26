@@ -141,12 +141,17 @@ public interface WorldGuardPlatform {
     Path getConfigDir();
 
     /**
-     * Stack the inventory of the player
+     * 把玩家物品栏里可以堆叠的同类物品合并到最大堆叠。
      *
-     * @param localPlayer The player
+     * <p>只合并物品种类和组件都相同、且最大堆叠大于 1 的堆叠。
+     * 返回值是交出过数量的源格子个数，每个格子最多计一次。
+     * 没有可合并的物品时返回 {@code 0}。</p>
+     *
+     * @param localPlayer 玩家
+     * @return 交出过数量的源格子个数
      */
     @Deprecated(forRemoval = true)
-    void stackPlayerInventory(LocalPlayer localPlayer);
+    int stackPlayerInventory(LocalPlayer localPlayer);
 
     /**
      * Adds reports specific to this platform.

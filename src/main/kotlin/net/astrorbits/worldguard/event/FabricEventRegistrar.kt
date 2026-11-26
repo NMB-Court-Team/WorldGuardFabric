@@ -262,11 +262,14 @@ object FabricEventRegistrar {
     }
 
     /**
-     * 方块放置前派发放置事件。允许与拒绝只由已注册的放置监听器决定。
+     * 方块放置前先看藤蔓式梯子，再派发放置事件。
+     *
+     * <p>{@code physics.vine-like-rope-ladders} 为 true 时，不能把梯子放在另一架梯子上方。
+     * 区域允许或拒绝只由已注册的放置监听器决定。</p>
      *
      * @param item 正在放置的方块物品
      * @param context 放置上下文，[BlockPlaceContext.getClickedPos] 是方块将要占据的位置
-     * @return 监听器取消了这次放置时返回 true
+     * @return 梯子被这条规则拦住，或监听器取消了这次放置时返回 true
      */
     @JvmStatic
     fun denyBlockPlacement(item: BlockItem, context: BlockPlaceContext): Boolean {
@@ -274,8 +277,11 @@ object FabricEventRegistrar {
         if (level.isClientSide) {
             return false
         }
-        val world = FabricWorlds.of(level) ?: return false
         val pos = context.clickedPos
+        if (FabricWorldRules.denyRopeLadder(level, pos, item.block)) {
+            return true
+        }
+        val world = FabricWorlds.of(level) ?: return false
         val blockType = FabricAdapter.get().fromNativeBlockState(item.block.defaultBlockState()).blockType
         val block = BlockRef(world, BlockVector3.at(pos.x, pos.y, pos.z), blockType)
         val player = context.player

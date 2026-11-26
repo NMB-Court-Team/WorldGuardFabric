@@ -11,6 +11,9 @@ import org.spongepowered.asm.mixin.injection.At;
 
 /**
  * 拦截降水造成的结冰与积雪。
+ *
+ * <p>结冰同时看 {@code dynamics.disable-ice-formation} 和 {@code ice-form}。
+ * 积雪同时看 {@code dynamics.disable-snow-formation}、{@code dynamics.snow-fall-blocks} 和 {@code snow-fall}。</p>
  */
 @Mixin(ServerLevel.class)
 public abstract class ServerLevelPrecipitationMixin {
