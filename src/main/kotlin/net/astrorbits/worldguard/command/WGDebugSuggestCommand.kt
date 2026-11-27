@@ -3,6 +3,7 @@ package net.astrorbits.worldguard.command
 import com.mojang.brigadier.CommandDispatcher
 import com.mojang.brigadier.arguments.StringArgumentType
 import net.astrorbits.worldguard.actor.FabricActors
+import net.astrorbits.worldguard.bootstrap.WGBootstrap
 import net.minecraft.commands.CommandSourceStack
 import net.minecraft.commands.Commands
 import net.minecraft.network.chat.Component
@@ -42,6 +43,8 @@ object WGDebugSuggestCommand {
      *
      * 命令行的尾随空格会被 Brigadier 的贪婪字符串参数吃掉，因此支持用 `|` 显式标记光标位置：
      * `/wgdebug suggest rg |` 等价于在 `rg ` 之后按 Tab。
+     * 子命令按 [WGCommandsManager.isVisible] 过滤。命令管理器尚未创建时，子命令全部显示。
+     * 来源没有 `worldguard.debug.suggest` 时返回 0。
      */
     private fun run(source: CommandSourceStack, raw: String): Int {
         val actor = FabricActors.fromSource(source)
@@ -60,7 +63,10 @@ object WGDebugSuggestCommand {
             return 0
         }
 
-        val result = WGCompletionEngine.suggest(root, head, actor)
+        val manager = WGBootstrap.commandsOrNull()
+        val result = WGCompletionEngine.suggest(root, head, actor, subcommandVisible = { alias ->
+            manager?.isVisible(root, alias, actor) ?: true
+        })
         for (line in WGCompletionEngine.describe(result)) {
             actor.printRaw(line)
         }

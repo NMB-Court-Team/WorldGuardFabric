@@ -25,6 +25,7 @@ import com.sk89q.worldguard.protection.managers.storage.RegionDriver;
 import com.sk89q.worldguard.protection.managers.storage.StorageException;
 import com.sk89q.worldguard.util.io.Closer;
 import com.sk89q.worldguard.util.sql.DataSourceConfig;
+import com.sk89q.worldguard.util.sql.SqlDialect;
 import org.flywaydb.core.Flyway;
 import org.flywaydb.core.api.FlywayException;
 import org.flywaydb.core.api.MigrationVersion;
@@ -53,9 +54,10 @@ import static com.google.common.base.Preconditions.checkNotNull;
 /**
  * Stores regions using a JDBC connection with support for SQL.
  *
- * <p>PostgreSQL 为默认方言；MySQL/MariaDB 仍受支持，但需要自行提供 JDBC 驱动
- * （见 {@code docs/实现计划.md} §5.10.1）。方言由 DSN 判定，
- * 见 {@link com.sk89q.worldguard.util.sql.SqlDialect#fromDsn(String)}。</p>
+ * <p>PostgreSQL 为默认方言。DSN 以 {@code jdbc:sqlite:} 开头时使用 SQLite 文件，
+ * 迁移脚本在 {@code migrations/region/sqlite}。DSN 以 {@code jdbc:mysql:} 开头时使用 MySQL 方言；
+ * MySQL 驱动不在模组里，缺少驱动时连接失败会说明需要服主提供驱动。
+ * 方言判定见 {@link com.sk89q.worldguard.util.sql.SqlDialect#fromDsn(String)}。</p>
  */
 public class SQLDriver implements RegionDriver {
 
@@ -211,6 +213,9 @@ public class SQLDriver implements RegionDriver {
             flyway.setValidateOnMigrate(false);
             flyway.migrate();
         } catch (FlywayException e) {
+            if (config.getDialect() == SqlDialect.MYSQL && DataSourceConfig.isMissingJdbcDriver(e)) {
+                throw new StorageException(DataSourceConfig.MYSQL_DRIVER_MISSING, e);
+            }
             throw new StorageException("Failed to migrate tables", e);
         } finally {
             closer.closeQuietly();

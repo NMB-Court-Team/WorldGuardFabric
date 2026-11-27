@@ -114,7 +114,7 @@ object WGCompletionHints {
         put("ungod", playerCommand("ungod", "Disable godmode on a player", "s"))
         put("heal", playerCommand("heal", "Heal a player", "s"))
         put("slay", playerCommand("slay", "Slay a player", "s"))
-        put("locate", playerCommand("locate", "Locate a player", ""))
+        put("wglocate", playerCommand("wglocate", "Locate a player", ""))
         put("stack", CommandHint(listOf("stack"), "Stack items", "", emptyList()))
         put(";", CommandHint(listOf(";"), "Stack items", "", emptyList()))
         put(

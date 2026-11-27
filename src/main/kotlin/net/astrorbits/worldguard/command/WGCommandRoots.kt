@@ -3,6 +3,7 @@ package net.astrorbits.worldguard.command
 import com.mojang.brigadier.CommandDispatcher
 import com.mojang.brigadier.arguments.StringArgumentType
 import net.astrorbits.worldguard.WorldGuardFabricMain
+import net.astrorbits.worldguard.actor.FabricActors
 import net.minecraft.commands.CommandSourceStack
 import net.minecraft.commands.Commands
 
@@ -16,6 +17,10 @@ object WGCommandRoots {
 
     /**
      * 注册全部根命令。
+     *
+     * <p>根命令对当前来源不可见时，该来源的 Tab 补全里不出现，直接执行也会被拒绝。
+     * 没有子命令时看该方法的 `@CommandPermissions`；没有这注解则所有来源都能看见。
+     * 有子命令时，根方法可用且至少一个子命令可用才出现。判定失败时仍显示该命令。</p>
      *
      * @param dispatcher Brigadier 分发器
      * @param manager 命令管理器
@@ -36,8 +41,9 @@ object WGCommandRoots {
                 continue
             }
 
-            val provider = WGSuggestionProviders(root)
+            val provider = WGSuggestionProviders(root, manager)
             val node = Commands.literal(root)
+                .requires { source -> manager.isVisible(root, null, FabricActors.fromSource(source)) }
                 .executes { ctx -> WGCommandRunner.execute(manager, root, "", ctx.source) }
                 .then(
                     Commands.argument("args", StringArgumentType.greedyString())

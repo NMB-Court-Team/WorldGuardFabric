@@ -1,10 +1,4 @@
 条目	列
-auto-invincible	待接线
-auto-invincible-group	待接线
-auto-no-drowning-group	待接线
-op-permissions	待接线
-security.block-in-game-op-command	待接线
-security.deop-everyone-on-join	待接线
 host-keys	明确不支持
 security.host-keys-allow-forge-clients	明确不支持
 simulation.sponge.enable	明确不支持

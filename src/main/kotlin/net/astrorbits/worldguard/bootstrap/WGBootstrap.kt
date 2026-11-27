@@ -69,6 +69,7 @@ object WGBootstrap {
 
         val manager = createCommandsManager()
         commands = manager
+        manager.registerPermissions(newPlatform.permissionsProvider)
 
         FabricEventRegistrar.register()
 

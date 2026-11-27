@@ -9,7 +9,7 @@
     "worldguard.hint.priority": "优先级",
     "worldguard.hint.confirm": "输入“confirm”以继续",
     "worldguard.hint.toggle": "on|off",
-    "worldguard.hint.driver": "存储驱动：yaml|sql",
+    "worldguard.hint.driver": "存储驱动：yaml|postgres|mysql|sqlite",
     "worldguard.hint.entity_type": "实体类型",
     "worldguard.hint.game_mode": "游戏模式",
     "worldguard.hint.weather": "天气",

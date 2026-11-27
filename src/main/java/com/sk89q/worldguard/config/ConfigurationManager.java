@@ -81,7 +81,9 @@ public abstract class ConfigurationManager {
     public boolean disableDefaultBypass;
     public boolean announceBypassStatus;
 
+    /** {@code host-keys} 的主机名到密钥，键名已转为小写。不参与身份校验。 */
     @Unreported public Map<String, String> hostKeys = new HashMap<>();
+    /** {@code security.host-keys-allow-forge-clients}。没有 Forge 主机密钥入口。 */
     public boolean hostKeysAllowFMLClients;
 
     /**

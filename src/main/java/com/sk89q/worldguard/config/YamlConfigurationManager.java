@@ -28,6 +28,7 @@ import com.sk89q.worldguard.protection.managers.storage.file.DirectoryYamlDriver
 import com.sk89q.worldguard.protection.managers.storage.sql.SQLDriver;
 import com.sk89q.worldedit.util.report.Unreported;
 import com.sk89q.worldguard.util.sql.DataSourceConfig;
+import com.sk89q.worldguard.util.sql.SqlDialect;
 
 import java.io.File;
 import java.io.IOException;
@@ -72,6 +73,7 @@ public abstract class YamlConfigurationManager extends ConfigurationManager {
         deopOnJoin = config.getBoolean("security.deop-everyone-on-join", false);
         blockInGameOp = config.getBoolean("security.block-in-game-op-command", false);
 
+        // host-keys 与 security.host-keys-allow-forge-clients 只解析。没有主机密钥握手，不参与身份校验。
         hostKeys = new HashMap<>();
         Object hostKeysRaw = config.getProperty("host-keys");
         if (!(hostKeysRaw instanceof Map)) {
@@ -105,10 +107,17 @@ public abstract class YamlConfigurationManager extends ConfigurationManager {
         DataSourceConfig dataSourceConfig = new DataSourceConfig(sqlDsn, sqlUsername, sqlPassword, sqlTablePrefix);
         SQLDriver sqlDriver = new SQLDriver(dataSourceConfig);
         DirectoryYamlDriver yamlDriver = new DirectoryYamlDriver(getWorldsDataFolder(), "regions.yml");
+        // jdbc:sqlite: 时，sqlite 与当前 SQL 库是同一个文件。
+        // 其它地址时，migratedb 的 sqlite 写入数据目录下的 regions.sqlite。
+        SQLDriver sqliteDriver = dataSourceConfig.getDialect() == SqlDialect.SQLITE
+                ? sqlDriver
+                : new SQLDriver(new DataSourceConfig(
+                        sqliteFileDsn(new File(getDataFolder(), "regions.sqlite")), "", "", sqlTablePrefix));
 
         this.regionStoreDriverMap = ImmutableMap.<DriverType, RegionDriver>builder()
                 .put(DriverType.POSTGRES, sqlDriver)
                 .put(DriverType.MYSQL, sqlDriver)
+                .put(DriverType.SQLITE, sqliteDriver)
                 .put(DriverType.YAML, yamlDriver)
                 .build();
         this.selectedRegionStoreDriver = useSqlDatabase ? sqlDriver : yamlDriver;
@@ -119,6 +128,16 @@ public abstract class YamlConfigurationManager extends ConfigurationManager {
     }
 
     public void postLoad() {}
+
+    /**
+     * 把文件变成 SQLite JDBC 地址。反斜杠换成斜杠，避免 Windows 路径被当成转义。
+     *
+     * @param file 数据库文件，可以尚不存在
+     * @return 以 {@code jdbc:sqlite:} 开头的地址
+     */
+    private static String sqliteFileDsn(File file) {
+        return "jdbc:sqlite:" + file.getAbsolutePath().replace('\\', '/');
+    }
 
     public YAMLProcessor getConfig() {
         return config;

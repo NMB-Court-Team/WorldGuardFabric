@@ -5,7 +5,10 @@ import com.sk89q.worldguard.LocalPlayer;
 import com.sk89q.worldguard.WorldGuard;
 import com.sk89q.worldguard.config.WorldConfiguration;
 import com.sk89q.worldguard.fabric.FabricPlayer;
+import com.sk89q.worldguard.fabric.FabricSessionManager;
 import com.sk89q.worldguard.fabric.FabricWorldGuardPlatform;
+import com.sk89q.worldguard.session.Session;
+import com.sk89q.worldguard.session.handler.WaterBreathing;
 import com.sk89q.worldguard.protection.ApplicableRegionSet;
 import com.sk89q.worldguard.protection.flags.Flags;
 import com.sk89q.worldguard.protection.flags.StateFlag;
@@ -1131,6 +1134,36 @@ public final class FabricWorldRules {
             return false;
         }
         return player.getItemBySlot(EquipmentSlot.HEAD).is(Items.CARVED_PUMPKIN);
+    }
+
+    /**
+     * 玩家是否因 {@code auto-no-drowning-group} 而在水下呼吸。
+     *
+     * <p>进服时若全局键为 {@code true} 且玩家属于 {@code wg-amphibious} 组，会话会记下水下呼吸。
+     * 这里只读那份记录。会话尚未建立、平台未就绪或没有打开该模式时返回 {@code false}，
+     * 溺水仍按原版计算。</p>
+     *
+     * @param player 玩家
+     * @return 应视为可以在水下呼吸时返回 {@code true}
+     */
+    public static boolean amphibious(ServerPlayer player) {
+        try {
+            if (!(WorldGuard.getInstance().getPlatform() instanceof FabricWorldGuardPlatform platform)) {
+                return false;
+            }
+            FabricSessionManager sessions = platform.getFabricSessionManager();
+            if (sessions == null) {
+                return false;
+            }
+            Session session = sessions.getIfPresent(FabricPlayer.wrap(player));
+            if (session == null) {
+                return false;
+            }
+            WaterBreathing breathing = session.getHandler(WaterBreathing.class);
+            return breathing != null && breathing.hasWaterBreathing();
+        } catch (RuntimeException e) {
+            return false;
+        }
     }
 
     /**

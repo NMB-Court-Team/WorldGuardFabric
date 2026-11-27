@@ -133,6 +133,8 @@ public class FabricWorldConfiguration extends YamlWorldConfiguration {
         blockPotionsAlways = getBoolean("gameplay.block-potions-overly-reliably", false);
         disableConduitEffects = getBoolean("gameplay.disable-conduit-effects", false);
 
+        // simulation.sponge.enable 为 true 时只打印弃用警告，不吸水。
+        // 为 false 时不打印，并在保存时去掉整个 simulation 节。redstone 不改变海绵。
         simulateSponge = getBoolean("simulation.sponge.enable", false);
         spongeRadius = Math.max(1, getInt("simulation.sponge.radius", 3)) - 1;
         redstoneSponges = getBoolean("simulation.sponge.redstone", false);

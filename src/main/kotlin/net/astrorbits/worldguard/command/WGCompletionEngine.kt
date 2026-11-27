@@ -9,7 +9,9 @@ import com.sk89q.worldguard.protection.flags.RegionGroupFlag
 import com.sk89q.worldguard.protection.flags.SetFlag
 import com.sk89q.worldguard.protection.flags.StateFlag
 import com.sk89q.worldguard.protection.flags.RegistryFlag
+import com.sk89q.worldguard.protection.managers.storage.DriverType
 import net.astrorbits.worldguard.i18n.LocaleTranslator
+import java.util.Locale
 
 /**
  * 一条补全候选。
@@ -45,12 +47,14 @@ object WGCompletionEngine {
      * @param head 从行首到光标处的命令文本（不含前导斜杠）
      * @param actor 命令来源
      * @param locale 语言
+     * @param subcommandVisible 子命令别名是否对该来源可见；默认全部可见
      */
     fun suggest(
         root: String,
         head: String,
         actor: Actor,
-        locale: String = LocaleTranslator.consoleLocale()
+        locale: String = LocaleTranslator.consoleLocale(),
+        subcommandVisible: (String) -> Boolean = { true }
     ): CompletionResult {
         val scanned = scan(head)
         val current: Token
@@ -80,7 +84,7 @@ object WGCompletionEngine {
                 }
                 return CompletionResult(
                     current.start, current.end, "SUBCOMMAND",
-                    subcommandCandidates(nested, current.text, locale)
+                    subcommandCandidates(nested, current.text, locale, subcommandVisible)
                 )
             }
             val matched = nested.firstOrNull { it.matches(rest[subIndex].text) }
@@ -139,7 +143,10 @@ object WGCompletionEngine {
             ArgKind.CONFIRM -> prefixFilter(listOf("confirm"), current.text).map {
                 CompletionCandidate(it, LocaleTranslator.translate(locale, "worldguard.hint.confirm"))
             }
-            ArgKind.DRIVER -> prefixFilter(listOf("yaml", "sql"), current.text).map {
+            ArgKind.DRIVER -> prefixFilter(
+                DriverType.values().map { it.name.lowercase(Locale.ROOT) },
+                current.text
+            ).map {
                 CompletionCandidate(it, LocaleTranslator.translate(locale, "worldguard.hint.driver"))
             }
             ArgKind.TOGGLE -> prefixFilter(listOf("on", "off"), current.text).map {
@@ -165,11 +172,13 @@ object WGCompletionEngine {
     private fun subcommandCandidates(
         nested: List<CommandHint>,
         prefix: String,
-        locale: String
+        locale: String,
+        subcommandVisible: (String) -> Boolean
     ): List<CompletionCandidate> {
         val seen = LinkedHashSet<String>()
         return nested.flatMap { it.aliases }
             .filter { it.startsWith(prefix, ignoreCase = true) }
+            .filter { subcommandVisible(it) }
             .filter { seen.add(it) }
             .map { alias ->
                 val hint = nested.first { alias in it.aliases }

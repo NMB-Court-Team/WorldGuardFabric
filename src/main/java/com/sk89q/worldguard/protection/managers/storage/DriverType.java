@@ -20,12 +20,16 @@
 package com.sk89q.worldguard.protection.managers.storage;
 
 /**
- * An enumeration of supported drivers.
+ * 区域存储驱动。
+ *
+ * <p>{@link #SQLITE} 把区域写进 SQLite 文件，迁移脚本在 {@code migrations/region/sqlite}。
+ * {@link #MYSQL} 与 {@link #POSTGRES} 共用配置里的 JDBC 地址，方言由该地址的前缀决定。</p>
  */
 public enum DriverType {
 
     YAML,
     POSTGRES,
-    MYSQL
+    MYSQL,
+    SQLITE
 
 }

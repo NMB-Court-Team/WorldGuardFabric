@@ -67,8 +67,11 @@ public abstract class WorldConfiguration {
 
     public boolean boundedLocationFlags;
     public boolean useRegions;
+    /** {@code simulation.sponge.enable} 为 true 时只打印弃用警告，不吸水。 */
     public boolean simulateSponge;
+    /** {@code simulation.sponge.radius}。吸水计算没有调用方，改半径不改变世界。 */
     public int spongeRadius;
+    /** {@code simulation.sponge.redstone}。不根据红石改变海绵。 */
     public boolean redstoneSponges;
     public boolean summaryOnStart;
     public boolean opPermissions;

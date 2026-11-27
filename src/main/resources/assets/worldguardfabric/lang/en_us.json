@@ -9,7 +9,7 @@
     "worldguard.hint.priority": "Priority",
     "worldguard.hint.confirm": "Type \"confirm\" to continue",
     "worldguard.hint.toggle": "on|off",
-    "worldguard.hint.driver": "Store driver: yaml|sql",
+    "worldguard.hint.driver": "Store driver: yaml|postgres|mysql|sqlite",
     "worldguard.hint.entity_type": "Entity type",
     "worldguard.hint.game_mode": "Game mode",
     "worldguard.hint.weather": "Weather",

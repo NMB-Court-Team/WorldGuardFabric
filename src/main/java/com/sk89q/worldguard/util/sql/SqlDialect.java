@@ -24,17 +24,24 @@ import java.util.Locale;
 /**
  * 区域库支持的 SQL 方言。
  *
- * <p>方言由 JDBC DSN 的协议前缀决定；无法识别时按 PostgreSQL 处理，因为
- * 本项目默认使用 PostgreSQL。方言只影响两件事：迁移脚本目录名，以及标识符
- * 的引用字符（PostgreSQL 用双引号，MySQL 用反引号）。</p>
+ * <p>方言由 JDBC DSN 的协议前缀决定。{@code jdbc:mysql:} 为 MySQL，
+ * {@code jdbc:sqlite:} 为 SQLite，其余取值（含 {@code jdbc:postgresql:} 与空串）
+ * 按 PostgreSQL 处理。迁移脚本目录和标识符引号由方言决定：
+ * PostgreSQL 与 SQLite 用双引号，MySQL 用反引号。
+ * {@link DataSourceConfig#getConnection()} 连接 SQLite 时只使用 DSN，不传账号；
+ * Flyway 迁移仍把用户名和密码交给数据源。
+ * MySQL 缺少驱动时，连接和迁移失败使用 {@link DataSourceConfig#MYSQL_DRIVER_MISSING}。</p>
  */
 public enum SqlDialect {
 
     /** PostgreSQL，默认方言。 */
     POSTGRES("postgres", '"'),
 
-    /** MySQL（MariaDB 同理），需要服务端或其它模组额外提供 JDBC 驱动。 */
-    MYSQL("mysql", '`');
+    /** MySQL（MariaDB 同理），需要服主自行提供 JDBC 驱动，模组不附带。 */
+    MYSQL("mysql", '`'),
+
+    /** SQLite 文件。迁移脚本在 {@code migrations/region/sqlite}。 */
+    SQLITE("sqlite", '"');
 
     private final String migrationFolder;
     private final char quoteChar;
@@ -47,8 +54,8 @@ public enum SqlDialect {
     /**
      * 由 DSN 推断方言。
      *
-     * <p>只认协议前缀：{@code jdbc:postgresql:} 与 {@code jdbc:mysql:}。
-     * 其它取值（含空串）一律回落到 {@link #POSTGRES}。</p>
+     * <p>{@code jdbc:mysql:} 返回 {@link #MYSQL}，{@code jdbc:sqlite:} 返回 {@link #SQLITE}。
+     * 其它取值（含 {@code jdbc:postgresql:} 与空串）返回 {@link #POSTGRES}。</p>
      *
      * @param dsn JDBC DSN，可为 {@code null}
      * @return 推断出的方言，永不为 {@code null}
@@ -58,6 +65,9 @@ public enum SqlDialect {
             String lower = dsn.toLowerCase(Locale.ROOT);
             if (lower.startsWith("jdbc:mysql:")) {
                 return MYSQL;
+            }
+            if (lower.startsWith("jdbc:sqlite:")) {
+                return SQLITE;
             }
         }
         return POSTGRES;

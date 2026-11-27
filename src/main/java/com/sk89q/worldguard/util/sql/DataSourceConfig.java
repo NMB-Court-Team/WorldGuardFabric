@@ -22,6 +22,7 @@ package com.sk89q.worldguard.util.sql;
 import java.sql.Connection;
 import java.sql.DriverManager;
 import java.sql.SQLException;
+import java.util.Locale;
 
 import static com.google.common.base.Preconditions.checkNotNull;
 
@@ -29,6 +30,12 @@ import static com.google.common.base.Preconditions.checkNotNull;
  * Describes a data source.
  */
 public class DataSourceConfig {
+
+    /**
+     * 缺少 MySQL JDBC 驱动时写入连接异常的说明。
+     */
+    public static final String MYSQL_DRIVER_MISSING =
+            "没有找到 MySQL JDBC 驱动。请服主自行提供（例如 com.mysql.cj.jdbc.Driver），本模组不附带该驱动。";
 
     private final String dsn;
     private final String username;
@@ -153,13 +160,50 @@ public class DataSourceConfig {
     }
 
     /**
-     * Create a new connection.
+     * 打开一条 JDBC 连接。
      *
-     * @return the new connection
-     * @throws SQLException raised if the connection cannot be instantiated
+     * <p>SQLite 只按 DSN 连接，不传账号和密码。
+     * MySQL 且异常链中出现 {@code No suitable driver} 时，新异常的消息是
+     * {@link #MYSQL_DRIVER_MISSING}，原因保留原来的 {@link SQLException}。
+     * 其它方言把账号和密码交给驱动。</p>
+     *
+     * @return 新连接
+     * @throws SQLException 连接无法建立，或 MySQL 驱动缺失时抛出
      */
     public Connection getConnection() throws SQLException {
-        return DriverManager.getConnection(dsn, username, password);
+        try {
+            if (dialect == SqlDialect.SQLITE) {
+                return DriverManager.getConnection(dsn);
+            }
+            return DriverManager.getConnection(dsn, username, password);
+        } catch (SQLException e) {
+            if (dialect == SqlDialect.MYSQL && isMissingJdbcDriver(e)) {
+                throw new SQLException(MYSQL_DRIVER_MISSING, e);
+            }
+            throw e;
+        }
+    }
+
+    /**
+     * 异常链里是否出现 JDBC 找不到驱动的说明。
+     *
+     * @param error 连接或迁移抛出的异常，可以为 {@code null}
+     * @return 某一层消息包含 {@code No suitable driver} 时返回 {@code true}
+     */
+    public static boolean isMissingJdbcDriver(Throwable error) {
+        Throwable current = error;
+        for (int depth = 0; current != null && depth < 8; depth++) {
+            String message = current.getMessage();
+            if (message != null && message.toLowerCase(Locale.ROOT).contains("no suitable driver")) {
+                return true;
+            }
+            Throwable cause = current.getCause();
+            if (cause == current) {
+                break;
+            }
+            current = cause;
+        }
+        return false;
     }
 
 }

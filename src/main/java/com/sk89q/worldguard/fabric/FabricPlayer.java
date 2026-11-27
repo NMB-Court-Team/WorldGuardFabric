@@ -139,9 +139,27 @@ public class FabricPlayer extends CoreMcPlayer implements LocalPlayer {
         super.print(localized != null ? localized : message);
     }
 
+    /**
+     * 判断玩家是否属于某个权限组。
+     *
+     * <p>组名按 {@link java.util.Locale#ROOT} 转成小写后查节点 {@code worldguard.group.<小写组名>}，
+     * 标识符是 {@code worldguard:group.<小写组名>}。只接受权限模组对该节点的明确授予，
+     * OP 等级不表示玩家属于任何组。组名为 {@code null} 或空字符串，
+     * 或当前平台不是 {@link FabricWorldGuardPlatform} 时返回 {@code false}。</p>
+     *
+     * @param group 组名，例如 {@code wg-invincible}
+     * @return 拥有对应组节点时返回 {@code true}
+     */
     @Override
     public boolean hasGroup(String group) {
-        return hasPermission("worldguard.group." + group.toLowerCase(Locale.ROOT));
+        if (group == null || group.isEmpty()) {
+            return false;
+        }
+        String node = "worldguard.group." + group.toLowerCase(Locale.ROOT);
+        if (!(WorldGuard.getInstance().getPlatform() instanceof FabricWorldGuardPlatform platform)) {
+            return false;
+        }
+        return platform.getPermissionsProvider().hasNode(getPlayer(), node);
     }
 
     @Override
