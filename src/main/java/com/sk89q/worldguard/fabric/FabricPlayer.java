@@ -30,6 +30,7 @@ import com.sk89q.worldedit.world.weather.WeatherTypes;
 import com.sk89q.worldguard.LocalPlayer;
 import com.sk89q.worldguard.WorldGuard;
 import net.astrorbits.worldguard.i18n.CoreMessageLocalizer;
+import net.astrorbits.worldguard.i18n.GameplayMessageLocalizer;
 import net.minecraft.core.Holder;
 import net.minecraft.core.Registry;
 import net.minecraft.core.registries.Registries;
@@ -99,44 +100,84 @@ public class FabricPlayer extends CoreMcPlayer implements LocalPlayer {
     /**
      * 以玩家界面语言输出一条普通消息。
      *
-     * <p>core 的命令实现直接拼接英文句子，这里在发送前交给
-     * {@link CoreMessageLocalizer} 按玩家语言替换；未命中规则时原样发送。</p>
+     * <p>core 的命令实现直接拼接英文句子，这里先交给
+     * {@link CoreMessageLocalizer}，未命中再交给 {@link GameplayMessageLocalizer}。
+     * 两处都未命中时原样发送。</p>
      *
      * @param message 原始消息
      */
     @Override
     public void print(String message) {
-        String localized = CoreMessageLocalizer.localize(getLocale().toString(), message);
+        String locale = getLocale().toString();
+        String localized = CoreMessageLocalizer.localize(locale, message);
+        if (localized == null) {
+            localized = GameplayMessageLocalizer.localizePlain(locale, message);
+        }
         super.print(localized != null ? localized : message);
     }
 
     /**
      * 以玩家界面语言输出一条错误消息。
      *
-     * <p>命令失败时由 {@code WGCommandRunner} 或 core 的异常转换器调用，处理方式与
-     * {@link #print(String)} 一致。</p>
+     * <p>命令失败时由 {@code WGCommandRunner} 调用。异常转换器只把失败包装成
+     * {@code CommandException}，不直接调用本方法。替换规则与 {@link #print(String)} 一致。</p>
      *
      * @param message 原始消息
      */
     @Override
     public void printError(String message) {
-        String localized = CoreMessageLocalizer.localize(getLocale().toString(), message);
+        String locale = getLocale().toString();
+        String localized = CoreMessageLocalizer.localize(locale, message);
+        if (localized == null) {
+            localized = GameplayMessageLocalizer.localizePlain(locale, message);
+        }
         super.printError(localized != null ? localized : message);
     }
 
     /**
      * 以玩家界面语言输出一条文本组件消息。
      *
-     * <p>只有不带子组件、交互事件的单文本组件参与替换，带颜色分片或 {@code hover}/{@code click} 的
-     * 复合输出（{@code /rg info}、{@code /rg flags} 等）原样发送。</p>
+     * <p>游戏过程中的固定英文提示先交给 {@link GameplayMessageLocalizer}。它只整句替换内置默认句，
+     * 并且跳过带点击或悬停的组件。剩下的单文本组件再交给 {@link CoreMessageLocalizer}。
+     * {@code /rg info}、{@code /rg flags} 这类带交互的复合输出因此仍原样发送。</p>
      *
      * @param message 原始组件
      */
     @Override
     public void print(com.sk89q.worldedit.util.formatting.text.Component message) {
+        String locale = getLocale().toString();
+        com.sk89q.worldedit.util.formatting.text.Component gameplay =
+                GameplayMessageLocalizer.localizeComponent(locale, message);
+        if (gameplay != null) {
+            super.print(gameplay);
+            return;
+        }
         com.sk89q.worldedit.util.formatting.text.Component localized =
-                CoreMessageLocalizer.localizeComponent(getLocale().toString(), message);
+                CoreMessageLocalizer.localizeComponent(locale, message);
         super.print(localized != null ? localized : message);
+    }
+
+    /**
+     * 原样发送一条文本，内置的游戏默认提示除外。
+     *
+     * <p>拒绝、进入、离开和建筑权限的默认句会换成带颜色的中文组件。区域数据加载失败、实体清理计数，
+     * 以及两条静默的高负载活动提示，换成纯文本中文。自定义句子不替换。玩家语言归一化后不是 {@code zh_cn}，
+     * 或 {@link CoreMessageLocalizer#enabled()} 为假时，仍原样发送。</p>
+     *
+     * @param message 原始文本，可以带颜色码
+     */
+    @Override
+    @Deprecated
+    public void printRaw(String message) {
+        String locale = getLocale().toString();
+        com.sk89q.worldedit.util.formatting.text.Component colored =
+                GameplayMessageLocalizer.localizeRawComponent(locale, message);
+        if (colored != null) {
+            super.print(colored);
+            return;
+        }
+        String localized = GameplayMessageLocalizer.localizePlain(locale, message);
+        super.printRaw(localized != null ? localized : message);
     }
 
     /**
@@ -162,18 +203,53 @@ public class FabricPlayer extends CoreMcPlayer implements LocalPlayer {
         return platform.getPermissionsProvider().hasNode(getPlayer(), node);
     }
 
+    /**
+     * 踢出玩家。
+     *
+     * <p>黑名单的默认原因按玩家语言替换。其他原因，包括管理员写在黑名单里的 {@code message}，原样显示。</p>
+     *
+     * @param msg 踢出原因
+     */
     @Override
     public void kick(String msg) {
-        getPlayer().connection.onDisconnect(new DisconnectionDetails(Component.literal(msg)));
+        disconnect(disciplineMessage(msg));
     }
 
+    /**
+     * 封禁并踢出玩家。
+     *
+     * <p>写入封禁列表的原因与踢出画面相同。黑名单默认原因的替换规则与 {@link #kick(String)} 一致。</p>
+     *
+     * @param msg 封禁原因
+     */
     @Override
     public void ban(String msg) {
+        String text = disciplineMessage(msg);
         ServerPlayer player = getPlayer();
         NameAndId nameAndId = new NameAndId(player.getUUID(), player.getGameProfile().name());
         player.level().getServer().getPlayerList().getBans()
-                .add(new UserBanListEntry(nameAndId, new Date(), "WorldGuard", null, msg));
-        kick(msg);
+                .add(new UserBanListEntry(nameAndId, new Date(), "WorldGuard", null, text));
+        disconnect(text);
+    }
+
+    /**
+     * 黑名单默认踢出、封禁句按玩家语言替换；其他原因保持原文。
+     *
+     * @param msg 踢出或封禁原因
+     * @return 给玩家看的原因。{@link #ban(String)} 把同一段文字写入封禁列表；{@link #kick(String)} 只用于断开时的显示
+     */
+    private String disciplineMessage(String msg) {
+        String localized = GameplayMessageLocalizer.localizeDiscipline(getLocale().toString(), msg);
+        return localized != null ? localized : msg;
+    }
+
+    /**
+     * 断开玩家并显示原因。
+     *
+     * @param msg 已经按玩家语言处理过的原因
+     */
+    private void disconnect(String msg) {
+        getPlayer().connection.onDisconnect(new DisconnectionDetails(Component.literal(msg)));
     }
 
     @Override

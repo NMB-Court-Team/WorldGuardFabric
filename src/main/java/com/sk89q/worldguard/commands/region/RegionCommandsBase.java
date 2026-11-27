@@ -41,6 +41,7 @@ import com.sk89q.worldedit.util.formatting.text.format.TextColor;
 import com.sk89q.worldedit.world.World;
 import com.sk89q.worldguard.LocalPlayer;
 import com.sk89q.worldguard.WorldGuard;
+import net.astrorbits.worldguard.i18n.GameplayMessageLocalizer;
 import com.sk89q.worldguard.internal.permission.RegionPermissionModel;
 import com.sk89q.worldguard.protection.ApplicableRegionSet;
 import com.sk89q.worldguard.protection.flags.Flag;
@@ -191,16 +192,22 @@ class RegionCommandsBase {
      * <p>If the player is standing in several regions, an error will be raised
      * and a list of regions will be provided.</p>
      *
-     * <p>If the player is not standing in any regions, the global region will
-     * returned if allowGlobal is true and it exists.</p>
+     * <p>If the player is not standing in any regions and {@code allowGlobal} is true,
+     * the global region is created when missing and then returned. If {@code allowGlobal}
+     * is false and the player is not standing in any region, a {@link CommandException}
+     * is thrown. Standing in exactly one region returns that region.</p>
+     *
+     * <p>When several regions apply, this method prints the list and then throws
+     * {@link CommandException}. The list title, hover text and hidden-count phrase
+     * follow the player's language. Region ids and the click command stay unchanged.</p>
      *
      * @param regionManager the region manager
      * @param player the player
-     * @param allowGlobal whether to search for a global region if no others are found
+     * @param allowGlobal whether to use the global region, creating it when missing, if no others are found
      * @param rgCmd the command to construct when clicking one of multiple items
      * @param permissionPredicate a predicate to filter regions based on permission access
      * @return a region
-     * @throws CommandException thrown if no region was found
+     * @throws CommandException thrown when {@code allowGlobal} is false and the player is not standing in a region, or when the player is standing in several regions
      */
     protected static ProtectedRegion checkRegionStandingIn(RegionManager regionManager, LocalPlayer player, boolean allowGlobal, String rgCmd, Predicate<ProtectedRegion> permissionPredicate) throws CommandException {
         ApplicableRegionSet set = regionManager.getApplicableRegions(player.getLocation().toVector().toBlockPoint(), QueryOption.SORT);
@@ -221,8 +228,9 @@ class RegionCommandsBase {
             int hiddenRegions = set.size() - filteredRegions.size();
 
             final TextComponent.Builder builder = TextComponent.builder("");
+            String localeTag = player.getLocale() == null ? null : player.getLocale().toString();
             if (!filteredRegions.isEmpty()) {
-                builder.append(TextComponent.of("Current regions: ", TextColor.GOLD));
+                builder.append(TextComponent.of(GameplayMessageLocalizer.currentRegionsLabel(localeTag), TextColor.GOLD));
                 for (ProtectedRegion region : filteredRegions) {
                     if (!first) {
                         builder.append(TextComponent.of(", "));
@@ -230,17 +238,17 @@ class RegionCommandsBase {
                     first = false;
                     TextComponent regionComp = TextComponent.of(region.getId(), TextColor.AQUA);
                     if (rgCmd != null && rgCmd.contains("%id%")) {
-                        regionComp = regionComp.hoverEvent(HoverEvent.of(HoverEvent.Action.SHOW_TEXT, TextComponent.of("Click to pick this region")))
+                        regionComp = regionComp.hoverEvent(HoverEvent.of(HoverEvent.Action.SHOW_TEXT, TextComponent.of(GameplayMessageLocalizer.pickRegionLabel(localeTag))))
                                 .clickEvent(ClickEvent.of(ClickEvent.Action.RUN_COMMAND, rgCmd.replace("%id%", region.getId())));
                     }
                     builder.append(regionComp);
                 }
                 if (hiddenRegions > 0) {
-                    builder.append(TextComponent.of(", and " + hiddenRegions + " hidden regions", TextColor.GRAY));
+                    builder.append(TextComponent.of(GameplayMessageLocalizer.hiddenRegionsLabel(localeTag, hiddenRegions, true), TextColor.GRAY));
                 }
             } else {
-                builder.append(TextComponent.of("Current regions: ", TextColor.GOLD));
-                builder.append(TextComponent.of(hiddenRegions + " hidden regions", TextColor.GRAY));
+                builder.append(TextComponent.of(GameplayMessageLocalizer.currentRegionsLabel(localeTag), TextColor.GOLD));
+                builder.append(TextComponent.of(GameplayMessageLocalizer.hiddenRegionsLabel(localeTag, hiddenRegions, false), TextColor.GRAY));
             }
             player.print(builder.build());
             throw new CommandException("You're standing in several regions (please pick one).");
