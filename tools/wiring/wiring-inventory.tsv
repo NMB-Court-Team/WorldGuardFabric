@@ -3,3 +3,4 @@ host-keys	明确不支持
 security.host-keys-allow-forge-clients	明确不支持
 simulation.sponge.enable	明确不支持
 simulation.sponge.redstone	明确不支持
+regions.high-frequency-flags	明确不支持

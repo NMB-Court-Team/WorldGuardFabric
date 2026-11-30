@@ -27,6 +27,7 @@ import com.sk89q.worldedit.math.BlockVector3;
 import com.sk89q.worldguard.LocalPlayer;
 import com.sk89q.worldguard.domains.DefaultDomain;
 import com.sk89q.worldguard.protection.flags.Flag;
+import net.astrorbits.worldguard.dynamics.SectionUpdateCache;
 import com.sk89q.worldguard.util.ChangeTracked;
 import com.sk89q.worldguard.util.Normal;
 
@@ -173,6 +174,7 @@ public abstract class ProtectedRegion implements ChangeTracked, Comparable<Prote
     public void setPriority(int priority) {
         setDirty(true);
         this.priority = priority;
+        SectionUpdateCache.bump();
     }
 
     /**
@@ -194,6 +196,7 @@ public abstract class ProtectedRegion implements ChangeTracked, Comparable<Prote
      */
     public void setParent(@Nullable ProtectedRegion parent) throws CircularInheritanceException {
         setDirty(true);
+        SectionUpdateCache.bump();
 
         if (parent == null) {
             this.parent = null;
@@ -435,6 +438,7 @@ public abstract class ProtectedRegion implements ChangeTracked, Comparable<Prote
     public <T extends Flag<V>, V> void setFlag(T flag, @Nullable V val) {
         checkNotNull(flag);
         setDirty(true);
+        SectionUpdateCache.bump();
 
         if (val == null) {
             flags.remove(flag);
@@ -464,6 +468,7 @@ public abstract class ProtectedRegion implements ChangeTracked, Comparable<Prote
 
         setDirty(true);
         this.flags = new ConcurrentHashMap<>(flags);
+        SectionUpdateCache.bump();
     }
 
     /**

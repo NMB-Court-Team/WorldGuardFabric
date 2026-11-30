@@ -107,6 +107,30 @@ public final class Flags {
     public static final SetFlag<EntityType> DENY_SPAWN = register(new SetFlag<>("deny-spawn", new RegistryFlag<>(null, EntityType.REGISTRY)));
 
     // block dynamics
+    /**
+     * 方块更新、计划刻和方块事件的总开关。
+     *
+     * <p>默认允许。{@code random-ticks}、{@code block-gravity} 和直接叶子没写时跟随它的有效值。
+     * 随机刻叶子没写时跟随 {@code random-ticks} 的有效值。
+     * 不看玩家，也不能靠 {@code build} 绕过。地形生成不使用这个开关。</p>
+     */
+    public static final StateFlag BLOCK_UPDATE = register(new StateFlag("block-update", true));
+    /**
+     * 随机刻开关。
+     *
+     * <p>默认允许。区域上没写时跟随 {@link #BLOCK_UPDATE}。
+     * 没有单独叶子的随机刻只看这一项，不能被单独重新打开。</p>
+     */
+    public static final StateFlag RANDOM_TICKS = register(new StateFlag("random-ticks", true));
+    /**
+     * 新下落开关。
+     *
+     * <p>默认允许。区域上没写时跟随 {@link #BLOCK_UPDATE}。
+     * 有效拒绝时，沙子、沙砾、混凝土粉末和铁砧不新生成下落实体，滴水石不开始下落；
+     * 朝这些方块发出的形状更新，以及它们的下落计划刻，也会取消。
+     * 已经在世界上的下落实体按原版落地。</p>
+     */
+    public static final StateFlag BLOCK_GRAVITY = register(new StateFlag("block-gravity", true));
     public static final StateFlag PISTONS = register(new StateFlag("pistons", true));
     public static final StateFlag FIRE_SPREAD = register(new StateFlag("fire-spread", true));
     public static final StateFlag LAVA_FIRE = register(new StateFlag("lava-fire", true));

@@ -1,0 +1,17 @@
+{
+  "required": true,
+  "minVersion": "0.8",
+  "package": "net.astrorbits.worldguard.mixin.client",
+  "plugin": "net.astrorbits.worldguard.clientsync.ClientSyncMixinPlugin",
+  "compatibilityLevel": "JAVA_25",
+  "client": [
+    "ClientLevelFreezeMixin",
+    "ClientNeighborFreezeMixin"
+  ],
+  "injectors": {
+    "defaultRequire": 1
+  },
+  "overwrites": {
+    "requireAnnotations": true
+  }
+}

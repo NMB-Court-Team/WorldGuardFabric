@@ -84,6 +84,14 @@ loom {
     }
 }
 
+sourceSets.named("main") {
+    java.srcDir("src/clientsync/java")
+}
+
+sourceSets.named("client") {
+    java.srcDir("src/clientsync/client/java")
+}
+
 repositories {
     mavenCentral()
     // squirrelid / prtree 只在 EngineHub 仓库发布。

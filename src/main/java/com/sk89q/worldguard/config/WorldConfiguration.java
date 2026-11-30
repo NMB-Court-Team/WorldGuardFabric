@@ -130,6 +130,11 @@ public abstract class WorldConfiguration {
     public boolean safeFallOnVoid;
     public boolean disableExplosionDamage;
     public boolean disableMobDamage;
+    /**
+     * {@code regions.high-frequency-flags} 的配置值。
+     *
+     * <p>水流、岩浆流、火焰蔓延和岩浆引火按各自的区域标志判断，不读取这个字段。</p>
+     */
     public boolean highFreqFlags;
     public boolean checkLiquidFlow;
     public String regionWand;

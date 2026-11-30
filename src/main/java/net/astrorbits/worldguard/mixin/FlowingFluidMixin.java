@@ -19,8 +19,7 @@ import org.spongepowered.asm.mixin.injection.callback.CallbackInfo;
 /**
  * 拦截液体向相邻方块流动。
  *
- * <p>水流和岩浆流在 {@code regions.protect-against-liquid-flow} 或
- * {@code regions.high-frequency-flags} 为 {@code true} 时才查区域标志。
+ * <p>水流看 {@code water-flow}，岩浆看 {@code lava-flow}，没写时跟随 {@code block-update}。
  * {@code fire.lava-spread-blocks} 非空时，岩浆只能流到名单中方块的上方。
  * {@code physics.disable-water-damage-blocks} 非空时，水流不冲毁名单里的方块。</p>
  */

@@ -17,6 +17,8 @@ import com.sk89q.worldguard.protection.association.Associables;
 import com.sk89q.worldguard.protection.association.RegionAssociable;
 import com.sk89q.worldguard.protection.regions.ProtectedRegion;
 import com.sk89q.worldguard.protection.regions.RegionQuery;
+import net.astrorbits.worldguard.dynamics.BlockUpdateRules;
+import net.astrorbits.worldguard.dynamics.SectionUpdateCache;
 import net.minecraft.core.BlockPos;
 import net.minecraft.core.Direction;
 import net.minecraft.core.registries.BuiltInRegistries;
@@ -68,8 +70,7 @@ public final class FabricWorldRules {
      * {@code /halt-activity} 的暂停对所有世界生效，并显示边界粒子。
      * {@code fire.disable-all-fire-spread} 为 {@code true} 时同样拦住烧毁和新火。
      * {@code fire.disable-fire-spread-blocks} 非空时，名单里的方块既不接火也不被烧毁。
-     * 这两项与区域开关无关。名单之外仍只在 {@code fire-spread} 为拒绝时拦住。
-     * {@code regions.high-frequency-flags} 为 {@code false} 时也不跳过这次查询。
+     * 这两项与区域开关无关。名单之外看 {@code fire-spread} 的有效值，区域上没写时跟随 {@code random-ticks}。
      * 火自己变老和被雨熄灭不经过这里。</p>
      *
      * @param level 世界
@@ -94,15 +95,14 @@ public final class FabricWorldRules {
         if (listed(config.disableFireSpreadBlocks, level.getBlockState(pos))) {
             return true;
         }
-        return queryState(level, pos, Flags.FIRE_SPREAD) == StateFlag.State.DENY;
+        return SectionUpdateCache.denies(level, pos, Flags.FIRE_SPREAD);
     }
 
     /**
      * 判断是否应阻止岩浆点燃周围的方块。
      *
      * <p>{@code fire.disable-lava-fire-spread} 为 {@code true} 时全部拦住，与区域开关无关。
-     * 否则只在 {@code lava-fire} 为拒绝时拦住。
-     * {@code regions.high-frequency-flags} 为 {@code false} 时也不跳过这次查询。</p>
+     * 否则看 {@code lava-fire} 的有效值，区域上没写时跟随 {@code random-ticks}。</p>
      *
      * @param level 世界
      * @param pos 岩浆所在位置
@@ -116,7 +116,7 @@ public final class FabricWorldRules {
         if (config.preventLavaFire) {
             return true;
         }
-        return queryState(level, pos, Flags.LAVA_FIRE) == StateFlag.State.DENY;
+        return SectionUpdateCache.denies(level, pos, Flags.LAVA_FIRE);
     }
 
     /**
@@ -158,9 +158,10 @@ public final class FabricWorldRules {
     /**
      * 判断液体是否可以在该位置继续流动。
      *
-     * <p>{@code regions.protect-against-liquid-flow} 为 {@code true} 时查询水流或岩浆流标志。
-     * {@code regions.high-frequency-flags} 为 {@code true} 时也会做这次查询。
-     * 该键为 {@code false} 时不额外打开查询，液体是否受区域限制仍只看前一个键。</p>
+     * <p>水看 {@code water-flow}，岩浆看 {@code lava-flow}。二者没写时跟随 {@code block-update}。
+     * {@code regions.protect-against-liquid-flow} 和 {@code regions.high-frequency-flags} 不参与这次判断。
+     * 整个世界都没人设置参与继承的方块动态开关时，快照按原版放行。
+     * 拒绝按格子生效，边界段里没拒绝的格子仍会流动。</p>
      *
      * @param level 世界
      * @param pos 液体位置
@@ -168,22 +169,18 @@ public final class FabricWorldRules {
      * @return 需要阻止时返回 {@code true}
      */
     public static boolean denyLiquidFlow(Level level, BlockPos pos, boolean lava) {
-        WorldConfiguration config = config(level);
-        if (config == null) {
-            return false;
-        }
-        if (!config.checkLiquidFlow && !config.highFreqFlags) {
-            return false;
-        }
         StateFlag flag = lava ? Flags.LAVA_FLOW : Flags.WATER_FLOW;
-        return queryState(level, pos, flag) == StateFlag.State.DENY;
+        return SectionUpdateCache.denies(level, pos, flag);
     }
 
     /**
      * 判断是否应阻止该位置的结冰。
      *
      * <p>{@code dynamics.disable-ice-formation} 为 {@code true} 时全部拦住，与区域开关无关。
-     * 否则只在 {@code ice-form} 为拒绝时拦住。霜冰不经过这里。</p>
+     * 否则看 {@code ice-form} 的有效值。自身有明确值时用自身。
+     * 自身没写时跟随 {@code block-update}；这时若 {@code block-update} 不是拒绝，
+     * 而 {@code random-ticks} 的有效值是拒绝，也不结冰。
+     * 只把 {@code random-ticks} 设为允许，不会在 {@code block-update} 拒绝时重新结冰。霜冰不经过这里。</p>
      *
      * @param level 世界
      * @param pos 将要变成冰的位置
@@ -197,7 +194,7 @@ public final class FabricWorldRules {
         if (config.disableIceFormation) {
             return true;
         }
-        return queryState(level, pos, Flags.ICE_FORM) == StateFlag.State.DENY;
+        return SectionUpdateCache.denies(level, pos, Flags.ICE_FORM);
     }
 
     /**
@@ -205,7 +202,10 @@ public final class FabricWorldRules {
      *
      * <p>{@code dynamics.disable-snow-formation} 为 {@code true} 时全部拦住，与区域开关无关。
      * {@code dynamics.snow-fall-blocks} 非空时，只有落点下方的方块在名单里才能积雪；空名单不按白名单限制。
-     * 这两项都不成立时，只在 {@code snow-fall} 为拒绝时拦住。</p>
+     * 这两项都不成立时看 {@code snow-fall} 的有效值。自身有明确值时用自身。
+     * 自身没写时跟随 {@code block-update}；这时若 {@code block-update} 不是拒绝，
+     * 而 {@code random-ticks} 的有效值是拒绝，也不落雪。
+     * 只把 {@code random-ticks} 设为允许，不会在 {@code block-update} 拒绝时重新落雪。</p>
      *
      * @param level 世界
      * @param pos 将要落雪的位置
@@ -223,7 +223,7 @@ public final class FabricWorldRules {
                 && !listed(config.allowedSnowFallOver, level.getBlockState(pos.below()))) {
             return true;
         }
-        return queryState(level, pos, Flags.SNOW_FALL) == StateFlag.State.DENY;
+        return SectionUpdateCache.denies(level, pos, Flags.SNOW_FALL);
     }
 
     /**
@@ -243,8 +243,8 @@ public final class FabricWorldRules {
     /**
      * 判断是否应阻止水变成霜冰。
      *
-     * <p>只在 {@code frosted-ice-form} 被明确设为拒绝时返回 {@code true}。
-     * 未设置时不干预。</p>
+     * <p>有效值来自 {@code frosted-ice-form}。区域上没写时跟随 {@code block-update}。
+     * 两者都没写成拒绝时不拦截。</p>
      *
      * @param level 世界
      * @param pos 将要变成霜冰的位置
@@ -521,7 +521,7 @@ public final class FabricWorldRules {
         if (config.disableLeafDecay) {
             return true;
         }
-        return queryState(level, pos, Flags.LEAF_DECAY) == StateFlag.State.DENY;
+        return SectionUpdateCache.denies(level, pos, Flags.LEAF_DECAY);
     }
 
     /**
@@ -539,7 +539,7 @@ public final class FabricWorldRules {
         if (config.disableGrassGrowth) {
             return true;
         }
-        return queryState(level, pos, Flags.GRASS_SPREAD) == StateFlag.State.DENY;
+        return SectionUpdateCache.denies(level, pos, Flags.GRASS_SPREAD);
     }
 
     /**
@@ -557,7 +557,7 @@ public final class FabricWorldRules {
         if (config.disableIceMelting) {
             return true;
         }
-        return queryState(level, pos, Flags.ICE_MELT) == StateFlag.State.DENY;
+        return SectionUpdateCache.denies(level, pos, Flags.ICE_MELT);
     }
 
     /**
@@ -575,7 +575,7 @@ public final class FabricWorldRules {
         if (config.disableSnowMelting) {
             return true;
         }
-        return queryState(level, pos, Flags.SNOW_MELT) == StateFlag.State.DENY;
+        return SectionUpdateCache.denies(level, pos, Flags.SNOW_MELT);
     }
 
     /**
@@ -593,7 +593,7 @@ public final class FabricWorldRules {
         if (config.disableCropGrowth) {
             return true;
         }
-        return queryState(level, pos, Flags.CROP_GROWTH) == StateFlag.State.DENY;
+        return SectionUpdateCache.denies(level, pos, Flags.CROP_GROWTH);
     }
 
     /**
@@ -611,13 +611,13 @@ public final class FabricWorldRules {
         if (config.disableVineGrowth) {
             return true;
         }
-        return queryState(level, pos, Flags.VINE_GROWTH) == StateFlag.State.DENY;
+        return SectionUpdateCache.denies(level, pos, Flags.VINE_GROWTH);
     }
 
     /**
      * 判断是否应阻止该位置的紫水晶生长。
      *
-     * <p>先看全局开关 {@code disable-rock-growth}，再看区域的 {@code rock-growth} flag。</p>
+     * <p>先看 {@code dynamics.disable-rock-growth}。该配置为 {@code false} 时看 {@code rock-growth} 的有效值，区域上没写时跟随 {@code random-ticks}。</p>
      *
      * @param level 世界
      * @param pos 紫水晶块位置
@@ -631,7 +631,7 @@ public final class FabricWorldRules {
         if (config.disableRockGrowth) {
             return true;
         }
-        return queryState(level, pos, Flags.ROCK_GROWTH) == StateFlag.State.DENY;
+        return SectionUpdateCache.denies(level, pos, Flags.ROCK_GROWTH);
     }
 
     /**
@@ -1267,11 +1267,12 @@ public final class FabricWorldRules {
     }
 
     /**
-     * 沙砾或沙子是否应留在原地、不因重力下落。
+     * 下落方块是否应留在原地、不生成新的下落实体。
      *
      * <p>暂停期间，沙砾、沙子和红沙都不下落，并向该世界里的玩家显示边界粒子。
      * 暂停关掉后，{@code physics.no-physics-gravel} 只作用于沙砾，
-     * {@code physics.no-physics-sand} 作用于沙子和红沙。其它会下落的方块不受影响。</p>
+     * {@code physics.no-physics-sand} 作用于沙子和红沙。这两项先于区域开关。
+     * 全部下落方块再看 {@code block-gravity} 的有效值。已经生成的下落实体不经过这里。</p>
      *
      * @param level 世界
      * @param pos 方块坐标。暂停时用来显示边界粒子
@@ -1284,21 +1285,17 @@ public final class FabricWorldRules {
         }
         boolean gravel = state.is(Blocks.GRAVEL);
         boolean sand = state.is(Blocks.SAND) || state.is(Blocks.RED_SAND);
-        if (!gravel && !sand) {
-            return false;
+        if (gravel || sand) {
+            if (activityHalted()) {
+                showHalt(level, pos);
+                return true;
+            }
+            WorldConfiguration config = config(level);
+            if (config != null && (gravel ? config.noPhysicsGravel : config.noPhysicsSand)) {
+                return true;
+            }
         }
-        if (activityHalted()) {
-            showHalt(level, pos);
-            return true;
-        }
-        WorldConfiguration config = config(level);
-        if (config == null) {
-            return false;
-        }
-        if (gravel) {
-            return config.noPhysicsGravel;
-        }
-        return config.noPhysicsSand;
+        return SectionUpdateCache.denies(level, pos, Flags.BLOCK_GRAVITY);
     }
 
     /**
@@ -1615,9 +1612,24 @@ public final class FabricWorldRules {
     }
 
     /**
-     * 区域启用且该位置的标志为拒绝时返回 {@code true}。未设置和允许都返回 {@code false}。
+     * 判断该位置的标志是否应拒绝。
+     *
+     * <p>参与方块动态继承的标志按有效值判断。{@code ice-form} 和 {@code snow-fall} 没写时跟随
+     * {@code block-update}；这时若 {@code block-update} 不是拒绝而 {@code random-ticks} 是拒绝，结果是拒绝。
+     * 其余没写的开关跟随上一层，上一层拒绝时返回 {@code true}。
+     * 其它标志在区域启用且该位置明确拒绝时返回 {@code true}，未设置和允许都返回 {@code false}。
+     * 客户端返回 {@code false}。</p>
+     *
+     * @param level 世界
+     * @param pos 位置
+     * @param player 相关玩家。方块动态标志不使用这个参数
+     * @param flag 要查的标志
+     * @return 需要拒绝时返回 {@code true}
      */
     private static boolean deniesFlag(Level level, BlockPos pos, @Nullable Player player, StateFlag flag) {
+        if (BlockUpdateRules.tracks(flag)) {
+            return SectionUpdateCache.denies(level, pos, flag);
+        }
         WorldConfiguration config = config(level);
         if (config == null || !config.useRegions || level.isClientSide()) {
             return false;

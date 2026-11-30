@@ -36,6 +36,7 @@ import net.minecraft.core.Direction;
 import net.minecraft.server.level.ServerLevel;
 import net.minecraft.server.level.ServerPlayer;
 import com.sk89q.worldguard.fabric.util.FabricFakePlayers;
+import net.astrorbits.worldguard.dynamics.SectionUpdateCache;
 import net.minecraft.world.entity.Entity;
 import net.minecraft.world.entity.EntityTypes;
 import net.minecraft.world.entity.player.Player;
@@ -342,10 +343,12 @@ public final class FabricProtectionChecks {
     /**
      * 判断活塞是否应被拒绝移动。
      *
-     * <p>先用原版的结构解析器算出真正会移动与被破坏的方块，再检查两类位置：被推
+     * <p>活塞底座的 {@code pistons} 有效拒绝时，整个移动不开始。有效允许时，
+     * 先用原版的结构解析器算出真正会移动与被破坏的方块，再检查两类位置：被推
      * 方块的<b>目标位置</b>（是否推入保护区）与<b>被破坏的方块</b>（是否拆掉保护
      * 区内的方块）。被推方块的原始位置不单独检查，因为它已经被玩家合法占用，真正
-     * 改变世界的是目标位置。</p>
+     * 改变世界的是目标位置。被推方块的目标位置检查 {@code build}、{@code block-place}
+     * 和 {@code pistons}。被破坏的方块检查 {@code build}、{@code block-break} 和 {@code pistons}。</p>
      *
      * @param level     世界
      * @param pistonPos 活塞底座坐标
@@ -362,6 +365,9 @@ public final class FabricProtectionChecks {
             FabricWorldConfiguration config = worldConfig(world);
             if (config == null || !config.useRegions) {
                 return false;
+            }
+            if (SectionUpdateCache.denies(level, pistonPos, Flags.PISTONS)) {
+                return true;
             }
 
             PistonStructureResolver resolver = new PistonStructureResolver(level, pistonPos, direction, extending);

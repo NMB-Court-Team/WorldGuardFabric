@@ -36,6 +36,7 @@ import com.sk89q.worldguard.protection.managers.storage.StorageException;
 import com.sk89q.worldguard.protection.regions.ProtectedRegion;
 import com.sk89q.worldguard.protection.regions.RegionQuery.QueryOption;
 import com.sk89q.worldguard.util.Normal;
+import net.astrorbits.worldguard.dynamics.SectionUpdateCache;
 
 import javax.annotation.Nullable;
 import java.util.ArrayList;
@@ -216,6 +217,7 @@ public final class RegionManager {
      */
     public void setRegions(Collection<ProtectedRegion> regions) {
         checkNotNull(regions);
+        SectionUpdateCache.bump();
 
         ConcurrentRegionIndex previous = this.index;
         ConcurrentRegionIndex newIndex = indexFactory.apply(getName());
@@ -245,6 +247,7 @@ public final class RegionManager {
     public void addRegion(ProtectedRegion region) {
         checkNotNull(region);
         index.add(region);
+        SectionUpdateCache.bump();
     }
 
     /**
@@ -301,7 +304,11 @@ public final class RegionManager {
      */
     @Nullable
     public Set<ProtectedRegion> removeRegion(String id, RemovalStrategy strategy) {
-        return index.remove(id, strategy);
+        Set<ProtectedRegion> removed = index.remove(id, strategy);
+        if (removed != null && !removed.isEmpty()) {
+            SectionUpdateCache.bump();
+        }
+        return removed;
     }
 
     /**

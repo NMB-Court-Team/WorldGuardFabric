@@ -4,6 +4,8 @@
     "package": "net.astrorbits.worldguard.mixin.client",
     "compatibilityLevel": "JAVA_25",
     "client": [
+        "ClientLevelFreezeMixin",
+        "ClientNeighborFreezeMixin"
     ],
     "injectors": {
         "defaultRequire": 1

@@ -1,0 +1,30 @@
+{
+  "schemaVersion": 1,
+  "id": "worldguardfabric-clientsync",
+  "version": "${version}",
+  "name": "WorldGuardFabric Client Sync",
+  "description": "Client neighbor-update mask for WorldGuardFabric regions that deny block-update.",
+  "authors": [],
+  "contact": {},
+  "license": "GPL-3.0",
+  "environment": "client",
+  "entrypoints": {
+    "main": [
+      "net.astrorbits.worldguard.clientsync.ClientSyncMod"
+    ],
+    "client": [
+      "net.astrorbits.worldguard.clientsync.ClientSyncClient"
+    ]
+  },
+  "mixins": [
+    {
+      "config": "worldguardfabric-clientsync.mixins.json",
+      "environment": "client"
+    }
+  ],
+  "depends": {
+    "fabricloader": ">=${loader_version}",
+    "fabric-api": "*",
+    "minecraft": "${minecraft_version}"
+  }
+}

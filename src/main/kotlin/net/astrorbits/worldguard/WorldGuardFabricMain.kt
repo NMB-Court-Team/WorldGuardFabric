@@ -1,6 +1,7 @@
 package net.astrorbits.worldguard
 
 import net.astrorbits.worldguard.bootstrap.WGBootstrap
+import net.astrorbits.worldguard.clientsync.SectionFreezePayload
 import net.astrorbits.worldguard.i18n.LocaleTranslator
 import net.astrorbits.worldguard.network.RegionListPayloads
 import net.astrorbits.worldguard.network.RegionListServer
@@ -19,6 +20,7 @@ object WorldGuardFabricMain : ModInitializer {
         JulToSlf4jBridge.install()
         LocaleTranslator.ensureLoaded()
         RegionListPayloads.register()
+        SectionFreezePayload.register()
         RegionListServer.register()
         WGBootstrap.init()
         LOGGER.info("WorldGuardFabric initialized.")

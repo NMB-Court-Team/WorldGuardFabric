@@ -14,6 +14,7 @@ import com.sk89q.worldguard.fabric.listener.ChestProtectionListener
 import com.sk89q.worldguard.fabric.listener.RegionProtectionListener
 import com.sk89q.worldguard.fabric.listener.RegionWandListener
 import net.astrorbits.worldguard.WorldGuardFabricMain
+import net.astrorbits.worldguard.dynamics.SectionFreezeSender
 import net.astrorbits.worldguard.command.WGCommandRoots
 import net.astrorbits.worldguard.command.WGCommandsManager
 import net.astrorbits.worldguard.command.WGDebugSuggestCommand
@@ -131,6 +132,7 @@ object WGBootstrap {
             }
             // 移动采样必须每 tick 执行：只有方块坐标变化时才会真正查询区域。
             FabricMoveBridge.tick()
+            SectionFreezeSender.tick(it)
         }
 
         ServerPlayConnectionEvents.JOIN.register { handler, _, _ ->
@@ -141,6 +143,7 @@ object WGBootstrap {
         }
 
         ServerPlayConnectionEvents.DISCONNECT.register { handler, _ ->
+            SectionFreezeSender.forget(handler.player)
             if (started) {
                 FabricMoveBridge.onDisconnect(handler.player)
             }
