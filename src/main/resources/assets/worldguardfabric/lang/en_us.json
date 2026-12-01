@@ -161,6 +161,8 @@
     "worldguard.message.deny.enter": "You are not permitted to enter this area.",
     "worldguard.message.deny.exit": "You are not permitted to leave this area.",
     "worldguard.message.deny.build": "Sorry, but you are not permitted to do that here.",
+    "worldguard.message.worldedit.denied": "Some blocks were not placed because the region disallows WorldEdit edits.",
+    "worldguard.message.worldedit.build_denied": "Some blocks were not placed because the region disallows building.",
     "worldguard.message.deny.data_failed": "Region data for WorldGuard failed to load for this world, so everything has been protected as a precaution. Please inform a server administrator.",
     "worldguard.message.deny.what.place_fire": "place fire",
     "worldguard.message.deny.what.place_block": "place that block",

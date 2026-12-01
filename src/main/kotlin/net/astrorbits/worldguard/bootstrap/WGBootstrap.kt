@@ -20,6 +20,7 @@ import net.astrorbits.worldguard.command.WGCommandsManager
 import net.astrorbits.worldguard.command.WGDebugSuggestCommand
 import net.astrorbits.worldguard.event.FabricEventRegistrar
 import net.astrorbits.worldguard.flags.FabricFlags
+import net.astrorbits.worldguard.guard.RegionEditNotices
 import net.astrorbits.worldguard.move.FabricMoveBridge
 import net.fabricmc.fabric.api.command.v2.CommandRegistrationCallback
 import net.fabricmc.fabric.api.entity.event.v1.ServerEntityLevelChangeEvents
@@ -67,6 +68,7 @@ object WGBootstrap {
         WorldGuard.getInstance().setPlatform(newPlatform)
         // 补充的标志必须在 setup() 加载区域之前注册，否则旧区域里的同名键会被当作未知标志。
         FabricFlags.register()
+        RegionEditNotices.register()
 
         val manager = createCommandsManager()
         commands = manager

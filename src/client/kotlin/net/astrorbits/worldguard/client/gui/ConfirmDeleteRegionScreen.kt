@@ -54,7 +54,7 @@ class ConfirmDeleteRegionScreen(
         val lines = font.split(body, 300)
         var y = 100
         for (line in lines) {
-            graphics.text(font, line, width / 2 - font.width(line) / 2, y, 0xFFA0A0A0.toInt())
+            graphics.text(font, line, width / 2 - font.width(line) / 2, y, 0xFFFF5555.toInt())
             y += font.lineHeight + 2
         }
     }
