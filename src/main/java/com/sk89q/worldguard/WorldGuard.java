@@ -25,6 +25,7 @@ import com.google.common.util.concurrent.ListeningExecutorService;
 import com.google.common.util.concurrent.MoreExecutors;
 import com.sk89q.minecraft.util.commands.CommandException;
 import com.sk89q.worldguard.util.profile.cache.HashMapCache;
+import com.sk89q.worldguard.util.profile.cache.LazyProfileCache;
 import com.sk89q.worldguard.util.profile.cache.ProfileCache;
 import com.sk89q.worldguard.util.profile.cache.SQLiteCache;
 import com.sk89q.worldguard.util.profile.resolver.ProfileService;
@@ -79,16 +80,30 @@ public final class WorldGuard {
         File cacheDir = new File(getPlatform().getConfigDir().toFile(), "cache");
         cacheDir.mkdirs();
 
-        try {
-            profileCache = new SQLiteCache(new File(cacheDir, "profiles.sqlite"));
-        } catch (IOException | UnsatisfiedLinkError ignored) {
-            logger.log(Level.WARNING, "Failed to initialize SQLite profile cache. Cache is memory-only.");
-            profileCache = new HashMapCache();
-        }
+        // SQLite 缓存的构造要付 JDBC 驱动发现、本地库解压和建表的钱（实测 300ms 上下），
+        // 而大多数世界里根本不会查档案。推迟到第一次真正读写，别让它压在玩家进服那一拍上。
+        profileCache = new LazyProfileCache(() -> createProfileCache(cacheDir));
 
         profileService = getPlatform().createProfileService(profileCache);
 
         getPlatform().load();
+    }
+
+    /**
+     * 创建档案缓存；SQLite 不可用时回落到内存缓存。
+     *
+     * <p>由 {@link LazyProfileCache} 在第一次读写时调用，失败只记一条警告，不影响区域功能。</p>
+     *
+     * @param cacheDir 缓存目录
+     * @return 档案缓存
+     */
+    private static ProfileCache createProfileCache(File cacheDir) {
+        try {
+            return new SQLiteCache(new File(cacheDir, "profiles.sqlite"));
+        } catch (IOException | UnsatisfiedLinkError ignored) {
+            logger.log(Level.WARNING, "Failed to initialize SQLite profile cache. Cache is memory-only.");
+            return new HashMapCache();
+        }
     }
 
     /**

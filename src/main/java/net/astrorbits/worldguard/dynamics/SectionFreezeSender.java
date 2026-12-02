@@ -52,8 +52,13 @@ public final class SectionFreezeSender {
                     && sent.distance == distance && sent.dimension.equals(dimension)) {
                 continue;
             }
-            ServerPlayNetworking.send(player, payload(level, view, generation));
-            SENT.put(player, new Sent(generation, chunk.x(), chunk.z(), distance, dimension));
+            SectionFreezePayload payload = payload(level, view, generation);
+            boolean empty = payload.uniform().isEmpty() && payload.boundary().isEmpty();
+            // 空掩码已经发过就不必因为玩家换区块再发一次；第一次进服仍然要发，用来清掉客户端上一份掩码。
+            if (!(empty && sent != null && sent.empty)) {
+                ServerPlayNetworking.send(player, payload);
+            }
+            SENT.put(player, new Sent(generation, chunk.x(), chunk.z(), distance, dimension, empty));
         }
     }
 
@@ -69,6 +74,10 @@ public final class SectionFreezeSender {
     }
 
     private static SectionFreezePayload payload(ServerLevel level, ChunkTrackingView view, int generation) {
+        // 没有任何区域写过这些开关时每段结论都与原版相同，不必逐段问一遍。
+        if (!SectionUpdateCache.tracksAnyBlockUpdate(level)) {
+            return new SectionFreezePayload(generation, List.of(), List.of());
+        }
         int minSection = SectionPos.blockToSectionCoord(level.getMinY());
         int maxSection = SectionPos.blockToSectionCoord(level.getMaxY() - 1);
         List<SectionFreezePayload.SectionPos> uniform = new ArrayList<>();
@@ -89,6 +98,6 @@ public final class SectionFreezeSender {
         return new SectionFreezePayload(generation, uniform, boundary);
     }
 
-    private record Sent(int generation, int chunkX, int chunkZ, int distance, String dimension) {
+    private record Sent(int generation, int chunkX, int chunkZ, int distance, String dimension, boolean empty) {
     }
 }

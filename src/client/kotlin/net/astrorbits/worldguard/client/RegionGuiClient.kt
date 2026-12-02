@@ -44,8 +44,10 @@ object RegionGuiClient {
                 }
             }
             val player = client.player ?: return@register
+            // 没开过界面就不需要跟维度，省掉每 tick 一次维度 id 字符串。
+            val previous = requestedDimension ?: return@register
             val dimension = player.level().dimension().identifier().toString()
-            if (requestedDimension != null && requestedDimension != dimension) {
+            if (previous != dimension) {
                 requestedDimension = dimension
                 request()
             }

@@ -106,6 +106,7 @@ object WGBootstrap {
         ServerTickEvents.END_SERVER_TICK.register {
             if (pendingSetup) {
                 pendingSetup = false
+                val setupStartedAt = System.nanoTime()
                 try {
                     // setup() 内部会通过 platform.load() 完成配置/区域/会话的装配。
                     WorldGuard.getInstance().setup()
@@ -118,6 +119,11 @@ object WGBootstrap {
                     BlacklistListener().register()
                     FabricChatPolicy.register()
                     started = true
+                    // 这一拍会挡在玩家进服的路上，耗时打到日志里方便和卡顿峰值对照。
+                    WorldGuardFabricMain.LOGGER.info(
+                        "WorldGuard setup took {} ms.",
+                        (System.nanoTime() - setupStartedAt) / 1_000_000L
+                    )
                     WorldGuardFabricMain.LOGGER.info("WorldGuard enabled.")
                 } catch (e: Throwable) {
                     started = false

@@ -21,6 +21,7 @@ import java.util.Arrays;
 import java.util.HashMap;
 import java.util.List;
 import java.util.Map;
+import java.util.WeakHashMap;
 
 /**
  * 按世界保存方块动态开关的区块段快照。
@@ -35,7 +36,13 @@ import java.util.Map;
 public final class SectionUpdateCache {
 
     private static int epoch;
-    private static final Map<String, WorldCache> WORLDS = new HashMap<>();
+    /**
+     * 按世界实例缓存。
+     *
+     * <p>不能用维度 id 当键：同一维度 id 在不同存档里是两份不同的区域数据，换存档后会读到上一份缓存。
+     * 用世界实例当键既避免这个问题，也省掉了每次查询都要拼一次维度 id 字符串。</p>
+     */
+    private static final Map<ServerLevel, WorldCache> WORLDS = new WeakHashMap<>();
 
     private SectionUpdateCache() {
     }
@@ -97,29 +104,20 @@ public final class SectionUpdateCache {
     @Nullable
     public static byte[] blockUpdateMask(ServerLevel level, int sectionX, int sectionY, int sectionZ) {
         SectionVerdict verdict = verdict(level, sectionX, sectionY, sectionZ);
-        int bit = BlockUpdateRules.bit(Flags.BLOCK_UPDATE);
-        if (verdict.cells == null) {
-            return (verdict.uniformProfile & bit) != 0 ? new byte[0] : null;
-        }
-        byte[] mask = new byte[512];
-        boolean any = false;
-        boolean all = true;
-        for (int i = 0; i < 4096; i++) {
-            int profile = verdict.profiles[verdict.cells[i] & 0xFF];
-            if ((profile & bit) != 0) {
-                mask[i >> 3] = (byte) (mask[i >> 3] | (1 << (i & 7)));
-                any = true;
-            } else {
-                all = false;
-            }
-        }
-        if (!any) {
-            return null;
-        }
-        if (all) {
-            return new byte[0];
-        }
-        return mask;
+        return verdict.blockUpdateMask(BlockUpdateRules.bit(Flags.BLOCK_UPDATE));
+    }
+
+    /**
+     * 这个世界有没有任何区域写过参与继承的开关。
+     *
+     * <p>没有时每一段的结论都与原版相同，整份冻结掩码必定为空。发送端据此跳过整轮段遍历。
+     * 区域改动会让代数加一，下一次调用重新判定。</p>
+     *
+     * @param level 世界
+     * @return 需要逐段检查时返回 {@code true}
+     */
+    public static boolean tracksAnyBlockUpdate(ServerLevel level) {
+        return !world(level).vanilla;
     }
 
     private static int profileAt(ServerLevel level, BlockPos pos) {
@@ -141,13 +139,12 @@ public final class SectionUpdateCache {
     }
 
     private static WorldCache world(ServerLevel level) {
-        String key = level.dimension().identifier().toString();
-        WorldCache cache = WORLDS.get(key);
+        WorldCache cache = WORLDS.get(level);
         if (cache != null && cache.epoch == epoch) {
             return cache;
         }
         cache = buildWorld(level, epoch);
-        WORLDS.put(key, cache);
+        WORLDS.put(level, cache);
         return cache;
     }
 
@@ -204,20 +201,50 @@ public final class SectionUpdateCache {
         byte[] cells = new byte[4096];
         int[] profiles = new int[4];
         int profileCount = 0;
+        // 一格的结论只取决于"这一格落在哪几个 partial 区域里"，与 full、global 无关。
+        // partial 通常只有几个，把命中集合编码成一个 long 位掩码后按掩码缓存剖面，
+        // 一个段最多按"实际出现的命中组合"算几次，而不是对 4096 格各算一次。
+        boolean cacheBySubset = partial.size() <= Long.SIZE;
+        Map<Long, Integer> subsetProfiles = cacheBySubset ? new HashMap<>() : null;
+        List<ProtectedRegion> here = new ArrayList<>(full.size() + Math.min(partial.size(), 16));
         for (int y = 0; y < 16; y++) {
             for (int z = 0; z < 16; z++) {
                 for (int x = 0; x < 16; x++) {
-                    List<ProtectedRegion> here = new ArrayList<>(full.size() + partial.size());
-                    here.addAll(full);
                     int worldX = minX + x;
                     int worldY = minY + y;
                     int worldZ = minZ + z;
-                    for (ProtectedRegion region : partial) {
-                        if (region.contains(worldX, worldY, worldZ)) {
-                            here.add(region);
+                    int profile;
+                    if (cacheBySubset) {
+                        long subset = 0L;
+                        for (int i = 0; i < partial.size(); i++) {
+                            if (partial.get(i).contains(worldX, worldY, worldZ)) {
+                                subset |= 1L << i;
+                            }
                         }
+                        Integer cached = subsetProfiles.get(subset);
+                        if (cached != null) {
+                            profile = cached;
+                        } else {
+                            here.clear();
+                            here.addAll(full);
+                            for (int i = 0; i < partial.size(); i++) {
+                                if ((subset & (1L << i)) != 0) {
+                                    here.add(partial.get(i));
+                                }
+                            }
+                            profile = BlockUpdateRules.profile(here, cache.global);
+                            subsetProfiles.put(subset, profile);
+                        }
+                    } else {
+                        here.clear();
+                        here.addAll(full);
+                        for (ProtectedRegion region : partial) {
+                            if (region.contains(worldX, worldY, worldZ)) {
+                                here.add(region);
+                            }
+                        }
+                        profile = BlockUpdateRules.profile(here, cache.global);
                     }
-                    int profile = BlockUpdateRules.profile(here, cache.global);
                     int id = -1;
                     for (int i = 0; i < profileCount; i++) {
                         if (profiles[i] == profile) {
@@ -329,9 +356,16 @@ public final class SectionUpdateCache {
     private static final class SectionVerdict {
         private static final SectionVerdict VANILLA = uniform(0);
 
+        /** 整段都冻结时共用的空位图；长度 0 在协议里就表示"整段冻结"。 */
+        private static final byte[] ALL_FROZEN = new byte[0];
+
         private final int uniformProfile;
         private final int[] profiles;
         private final byte[] cells;
+
+        /** 位图只算一次：发送端每次补发整份附近掩码都会问同一批段。 */
+        private byte[] mask;
+        private int maskBit = -1;
 
         private SectionVerdict(int uniformProfile, @Nullable int[] profiles, @Nullable byte[] cells) {
             this.uniformProfile = uniformProfile;
@@ -349,6 +383,44 @@ public final class SectionUpdateCache {
             }
             int index = ((y & 15) << 8) | ((z & 15) << 4) | (x & 15);
             return profiles[cells[index] & 0xFF];
+        }
+
+        /**
+         * 这一位对应的冻结位图。
+         *
+         * @param bit {@link BlockUpdateRules#bit} 给出的拒绝位
+         * @return {@code null} 表示整段允许；长度 0 表示整段冻结；否则是 512 字节位图
+         */
+        @Nullable
+        private byte[] blockUpdateMask(int bit) {
+            if (cells == null) {
+                return (uniformProfile & bit) != 0 ? ALL_FROZEN : null;
+            }
+            if (maskBit != bit) {
+                mask = computeMask(bit);
+                maskBit = bit;
+            }
+            return mask;
+        }
+
+        @Nullable
+        private byte[] computeMask(int bit) {
+            byte[] result = null;
+            boolean all = true;
+            for (int i = 0; i < 4096; i++) {
+                if ((profiles[cells[i] & 0xFF] & bit) != 0) {
+                    if (result == null) {
+                        result = new byte[512];
+                    }
+                    result[i >> 3] = (byte) (result[i >> 3] | (1 << (i & 7)));
+                } else {
+                    all = false;
+                }
+            }
+            if (result == null) {
+                return null;
+            }
+            return all ? ALL_FROZEN : result;
         }
     }
 }

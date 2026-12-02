@@ -8,13 +8,18 @@ import java.util.Map;
 /**
  * 客户端保存的冻结段掩码。
  *
- * <p>只在客户端线程读写。收到 {@link SectionFreezePayload} 后整份替换。
+ * <p>只在客户端线程读写；收到 {@link SectionFreezePayload} 时整份换掉一个只读快照，
+ * 正在跑的邻居更新读到的要么是旧快照、要么是新快照，不会读到改到一半的表。
  * 均匀段里的每一格都冻结。边界段按位图判断。没收到的段不冻结。
  * 方块坐标换成段坐标时用算术右移 4 位。</p>
  */
 public final class ClientFreezeMask {
 
-    private static final Map<Long, byte[]> SECTIONS = new HashMap<>();
+    /** 整段冻结时共用的空位图，长度 0 与协议里的含义一致。 */
+    private static final byte[] ALL_FROZEN = new byte[0];
+
+    /** 当前快照；替换时整体换引用，不在旧表上原地改。 */
+    private static volatile Map<Long, byte[]> sections = Map.of();
 
     private ClientFreezeMask() {
     }
@@ -25,16 +30,26 @@ public final class ClientFreezeMask {
      * @param payload 服务端发来的附近掩码，{@code null} 时清空
      */
     public static void replace(SectionFreezePayload payload) {
-        SECTIONS.clear();
         if (payload == null) {
+            sections = Map.of();
             return;
         }
+        Map<Long, byte[]> next = new HashMap<>();
         for (SectionFreezePayload.SectionPos section : payload.uniform()) {
-            SECTIONS.put(key(section.x(), section.y(), section.z()), new byte[0]);
+            next.put(key(section.x(), section.y(), section.z()), ALL_FROZEN);
         }
         for (SectionFreezePayload.Boundary section : payload.boundary()) {
-            SECTIONS.put(key(section.x(), section.y(), section.z()), section.mask());
+            next.put(key(section.x(), section.y(), section.z()), section.mask());
         }
+        // 发布后不再修改，读侧只做 get，因此不需要加锁。
+        sections = next.isEmpty() ? Map.of() : next;
+    }
+
+    /**
+     * 清空掩码。断线时调用，避免把上一台服务器的冻结段带进下一次游戏。
+     */
+    public static void clear() {
+        sections = Map.of();
     }
 
     /**
@@ -47,7 +62,11 @@ public final class ClientFreezeMask {
         if (pos == null) {
             return false;
         }
-        byte[] mask = SECTIONS.get(key(pos.getX() >> 4, pos.getY() >> 4, pos.getZ() >> 4));
+        Map<Long, byte[]> snapshot = sections;
+        if (snapshot.isEmpty()) {
+            return false;
+        }
+        byte[] mask = snapshot.get(key(pos.getX() >> 4, pos.getY() >> 4, pos.getZ() >> 4));
         if (mask == null) {
             return false;
         }
