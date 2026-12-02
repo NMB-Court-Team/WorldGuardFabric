@@ -178,17 +178,27 @@ public class RegionPermissionModel extends AbstractPermissionModel {
     }
     
     /**
-     * Checks to see if the given sender has permission to modify the given region
-     * using the region permission pattern.
-     * 
-     * @param perm the name of the node
-     * @param region the region
+     * Checks whether the sender may perform {@code perm} on {@code region}.
+     *
+     * <p>Non-players, including the console and command blocks, are allowed without a node check.
+     * A player with {@code worldguard.region.}{@code perm} may do this on every region.
+     * That check does not include the region id, so an id that cannot become a permission
+     * identifier still passes. Without that node, an owner is allowed when either
+     * {@code .own.} or {@code .member.} plus the region id is granted, a member needs
+     * {@code .member.} plus the id, and everyone else needs the id alone.</p>
+     *
+     * @param perm the node name without the {@code worldguard.region.} prefix
+     * @param region the region this action applies to
+     * @return whether the sender is allowed
      */
     private boolean hasPatternPermission(String perm, ProtectedRegion region) {
         if (!(getSender() instanceof Player)) {
             return true; // Non-players (i.e. console, command blocks, etc.) have full power
         }
-        
+        if (hasPluginPermission("region." + perm)) {
+            return true;
+        }
+
         String idLower = region.getId().toLowerCase();
         String effectivePerm;
         
