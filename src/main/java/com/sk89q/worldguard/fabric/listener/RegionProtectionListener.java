@@ -47,6 +47,7 @@ import net.minecraft.network.chat.Component;
 import net.minecraft.server.level.ServerLevel;
 import net.minecraft.server.level.ServerPlayer;
 import net.minecraft.world.entity.Entity;
+import net.minecraft.world.entity.EntitySpawnReason;
 import net.minecraft.world.entity.EntityType;
 import net.minecraft.world.level.block.entity.SignBlockEntity;
 
@@ -328,6 +329,10 @@ public class RegionProtectionListener {
      * 列出的类型看 {@code deny-spawn}。船、矿车和药水云在派发前已经放行，
      * 放置和喷溅不在这里判断。</p>
      *
+     * <p>生成策略放行后，哪些生物事件还要查 {@code build} 见 {@link #needsBuildTest}：
+     * 使用物品的生成按使用者判定，发射器刷怪蛋按非成员判定，拒绝时的提示动作是
+     * {@code spawn that}。区域未启用或使用者绕过保护时不查。</p>
+     *
      * @param event 事件
      */
     public void onSpawnEntity(SpawnEntityEvent event) {
@@ -350,12 +355,16 @@ public class RegionProtectionListener {
             }
             return;
         }
-        if (event.isPreSpawn() || FabricSpawnPolicy.isCheckedMob(event)) {
+        boolean mob = event.isPreSpawn() || FabricSpawnPolicy.isCheckedMob(event);
+        if (mob) {
             if (FabricSpawnPolicy.denies(event)) {
                 tellErrorMessage(event, event.getCause(), event.getTarget(), "spawn that");
                 event.setCancelled(true);
+                return;
             }
-            return;
+            if (!needsBuildTest(event)) {
+                return;
+            }
         }
         if (!isRegionSupportEnabled(event.getWorld()) || isWhitelisted(event.getCause(), false)) {
             return;
@@ -365,11 +374,33 @@ public class RegionProtectionListener {
         RegionAssociable associable = createRegionAssociable(event.getCause());
         Location target = event.getTarget();
         boolean canSpawn = query.testBuild(target, associable, combine(event));
-        String what = "place things";
+        String what = mob ? "spawn that" : "place things";
         if (!canSpawn) {
             tellErrorMessage(event, event.getCause(), target, what);
             event.setCancelled(true);
         }
+    }
+
+    /**
+     * 生成策略放行后，这次生物生成是否还要按区域 {@code build} 判定。
+     *
+     * <p>生成前检查到此结束。实体还不存在时，这是一次使用物品的生成，
+     * 例如手持刷怪蛋。实体已经存在时，只有发射器刷怪蛋在
+     * {@code event-handling.block-entity-spawns-with-untraceable-cause} 为 {@code true}
+     * 时需要判定；手持刷怪蛋在使用时已经按使用者判定过。</p>
+     *
+     * @param event 生成事件
+     * @return 需要按区域判定时返回 {@code true}
+     */
+    private static boolean needsBuildTest(SpawnEntityEvent event) {
+        if (event.isPreSpawn()) {
+            return false;
+        }
+        if (event.getEntity() == null) {
+            return true;
+        }
+        return getWorldConfig(event.getWorld()).strictEntitySpawn
+                && event.getSpawnReason() == EntitySpawnReason.DISPENSER;
     }
 
     /**

@@ -68,6 +68,7 @@
         "SlotInfiniteMixin",
         "SpeleothemFallMixin",
         "SnowGolemTrailMixin",
+        "SpawnEggItemMixin",
         "ThrownEnderpearlMixin",
         "ThrownSplashPotionMixin",
         "TurtleEggTrampleMixin",

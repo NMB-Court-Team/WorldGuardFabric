@@ -35,6 +35,7 @@ import net.minecraft.server.level.ServerPlayer
 import net.minecraft.world.InteractionResult
 import net.minecraft.world.entity.Entity
 import net.minecraft.world.entity.EntitySpawnReason
+import net.minecraft.world.entity.LivingEntity
 import net.minecraft.world.item.BlockItem
 import net.minecraft.world.item.context.BlockPlaceContext
 import net.minecraft.world.level.block.state.BlockState
@@ -44,7 +45,7 @@ import net.minecraft.world.level.block.state.BlockState
  *
  * 这一层把 Fabric 回调和 Mixin 调用转成模块内事件，再交给 [WGEventBus]。
  * Fabric 回调接了破坏方块、右键方块、右键物品、右键实体与生物受伤。生物生成、生成前检查、
- * 实体移除和方块放置没有对应的 Fabric 回调，由 Mixin 调用本对象的方法来派发。
+ * 手持刷怪蛋、实体移除和方块放置没有对应的 Fabric 回调，由 Mixin 调用本对象的方法来派发。
  * 生物加入世界时，区块加载、维度传送，以及不是受检生物的实体，在派发监听器之前放行。
  * 其余是否取消由监听器决定。
  *
@@ -243,6 +244,33 @@ object FabricEventRegistrar {
         val location = com.sk89q.worldedit.util.Location(world, pos.x + 0.5, pos.y.toDouble(), pos.z + 0.5)
         val event = SpawnEntityEvent(Cause.unknown(), location, weType)
         event.setSpawnContext(EntitySpawnReason.NATURAL, true)
+        return WGEventBus.fire(event).isCancelled
+    }
+
+    /**
+     * 手持刷怪蛋生成生物之前派发生成事件。
+     *
+     * 事件带使用者，位置取生物实际出现的方块，因此区域 `build`、`entity.<type>.place`
+     * 权限节点和黑名单都按这名玩家判定。使用者不是服务端玩家时按未知来源处理。
+     *
+     * @param user 使用者，可能为 null
+     * @param level 服务端世界
+     * @param type 即将生成的原版实体类型
+     * @param spawnPos 生物实际出现的方块
+     * @return 监听器取消了这次使用时返回 true
+     */
+    @JvmStatic
+    fun denySpawnEggUse(user: LivingEntity?, level: ServerLevel, type: net.minecraft.world.entity.EntityType<*>, spawnPos: BlockPos): Boolean {
+        if (level.isClientSide) {
+            return false
+        }
+        val world = FabricWorlds.of(level) ?: return false
+        val id = net.minecraft.core.registries.BuiltInRegistries.ENTITY_TYPE.getKey(type).toString()
+        val weType = com.sk89q.worldedit.world.entity.EntityType.REGISTRY.get(id) ?: return false
+        val location = com.sk89q.worldedit.util.Location(world, spawnPos.x + 0.5, spawnPos.y.toDouble(), spawnPos.z + 0.5)
+        val cause = if (user is ServerPlayer) Cause.create(user) else Cause.unknown()
+        val event = SpawnEntityEvent(cause, location, weType)
+        event.setSpawnContext(EntitySpawnReason.SPAWN_ITEM_USE, false)
         return WGEventBus.fire(event).isCancelled
     }
 

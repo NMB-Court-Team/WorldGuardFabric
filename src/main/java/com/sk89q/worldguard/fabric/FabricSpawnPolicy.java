@@ -25,9 +25,11 @@ import java.util.Set;
  *
  * <p>自然生成看 {@code mob-spawning}，列出的类型看 {@code deny-spawn}。
  * 这两个区域标志只在对应的全局事件开关打开、并且世界启用了区域时生效。
- * 生成前开关关闭时，这次生成前检查直接放行。生成前和加入世界都会看来源
- * 是否可追踪，以及 Y 不低于 60 的自然史莱姆。已驯服、指令、刷怪蛋和发射器
- * 只在加入世界时判断。生成前没有实体对象，因此不判断驯服。</p>
+ * 生成前开关关闭时，这次生成前检查直接放行。生成前和加入世界都会看
+ * Y 不低于 60 的自然史莱姆。{@code mobs.allow-tamed-spawns} 和
+ * {@code mobs.block-plugin-spawning} 只在加入世界时生效：前者放行已驯服生物，
+ * 后者为 {@code false} 时放行指令生成和没有原版生成原因的实体。
+ * 生成前没有实体对象，因此不判断驯服。</p>
  */
 public final class FabricSpawnPolicy {
 
@@ -97,12 +99,9 @@ public final class FabricSpawnPolicy {
         if (!pre && worldConfig.allowTamedSpawns && entity instanceof TamableAnimal tamable && tamable.isTame()) {
             return false;
         }
-        if (worldConfig.strictEntitySpawn && !event.getCause().isKnown()) {
-            return true;
-        }
         EntitySpawnReason reason = event.getSpawnReason();
-        if (!pre && worldConfig.blockPluginSpawning && isPluginReason(reason)) {
-            return true;
+        if (!pre && !worldConfig.blockPluginSpawning && isPluginSpawning(reason)) {
+            return false;
         }
         boolean natural = pre || reason == EntitySpawnReason.NATURAL || reason == EntitySpawnReason.CHUNK_GENERATION;
         boolean regionFlags = worldConfig.useRegions
@@ -127,10 +126,18 @@ public final class FabricSpawnPolicy {
         return denied != null && type != null && denied.contains(type);
     }
 
-    private static boolean isPluginReason(@Nullable EntitySpawnReason reason) {
-        return reason == EntitySpawnReason.COMMAND
-                || reason == EntitySpawnReason.SPAWN_ITEM_USE
-                || reason == EntitySpawnReason.DISPENSER;
+    /**
+     * 生成原因是否属于指令或模组生成。
+     *
+     * <p>{@code COMMAND} 是 {@code /summon} 和 {@code /raid} 这类指令生成。
+     * 没有经 {@code EntityType.create} 记下原因的实体同样算在内：模组直接
+     * 创建的生物，以及原版的村庄袭击僵尸，都没有生成原因。</p>
+     *
+     * @param reason 原版生成原因，没有记录时为 {@code null}
+     * @return 属于指令或模组生成时返回 {@code true}
+     */
+    private static boolean isPluginSpawning(@Nullable EntitySpawnReason reason) {
+        return reason == null || reason == EntitySpawnReason.COMMAND;
     }
 
     private static boolean isSlime(SpawnEntityEvent event) {
