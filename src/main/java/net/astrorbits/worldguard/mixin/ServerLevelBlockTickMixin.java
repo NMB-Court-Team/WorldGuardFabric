@@ -28,7 +28,7 @@ import org.spongepowered.asm.mixin.injection.callback.CallbackInfoReturnable;
  *
  * <p>计划刻默认看 {@code block-update}。下落方块和滴水石的计划刻改看 {@code block-gravity}。
  * 流体刻里水和流水看 {@code water-flow}，岩浆和流动岩浆看 {@code lava-flow}。
- * 方块事件里活塞看 {@code pistons}，其它方块看 {@code block-update}。
+ * 方块事件里只有活塞看 {@code pistons}，其它方块的方块事件照常执行。
  * 随机刻能对应到叶子的看叶子，其余看 {@code random-ticks}。</p>
  */
 @Mixin(ServerLevel.class)
@@ -72,18 +72,21 @@ public abstract class ServerLevelBlockTickMixin {
     }
 
     /**
-     * 方块事件被对应开关拒绝时不触发，调用方因此也不会向客户端广播。
+     * 活塞的方块事件在 {@code pistons} 有效拒绝时不触发，调用方因此也不会向客户端广播。
+     *
+     * <p>其它方块的方块事件不看 {@code block-update}。发出事件的一方在发出前已经改好了自己的状态，
+     * 事件负责把剩下的部分做完，例如钟在事件里登记这次敲击，方块实体之后的每一刻都依赖这份登记。
+     * 拦掉事件会让这类方块停在一次只改了一半的状态上。</p>
      *
      * @param eventData 事件的位置、方块和两个参数
      * @param cir 返回值回调。拒绝时写成 {@code false}
      */
     @Inject(method = "doBlockEvent", at = @At("HEAD"), cancellable = true)
     private void wgf$blockEvent(BlockEventData eventData, CallbackInfoReturnable<Boolean> cir) {
-        if (eventData == null || eventData.block() == null) {
+        if (eventData == null || !BlockUpdateRules.isPiston(eventData.block())) {
             return;
         }
-        boolean piston = BlockUpdateRules.isPiston(eventData.block());
-        if (SectionUpdateCache.denies((ServerLevel) (Object) this, eventData.pos(), piston ? Flags.PISTONS : Flags.BLOCK_UPDATE)) {
+        if (SectionUpdateCache.denies((ServerLevel) (Object) this, eventData.pos(), Flags.PISTONS)) {
             cir.setReturnValue(false);
         }
     }

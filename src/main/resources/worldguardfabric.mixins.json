@@ -6,6 +6,7 @@
     "mixins": [
         "ArmorStandDestroyMixin",
         "BaseFireBlockMixin",
+        "BedBlockMixin",
         "BigDripleafTiltMixin",
         "BlockAttachedDestroyMixin",
         "BlockItemMixin",
@@ -17,6 +18,7 @@
         "CoralFadeMixin",
         "CreeperPowerMixin",
         "CropBlockMixin",
+        "DoublePlantBlockMixin",
         "EntityMayInteractMixin",
         "EnderDragonPortalMixin",
         "EnderDragonWallMixin",
@@ -53,6 +55,7 @@
         "NeighborUpdaterMixin",
         "MushroomGrowthMixin",
         "PistonBaseBlockMixin",
+        "PistonHeadBlockMixin",
         "PigZapMixin",
         "PlayerDropItemMixin",
         "PlayerListChatMixin",

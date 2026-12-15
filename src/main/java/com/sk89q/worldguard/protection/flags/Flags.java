@@ -108,10 +108,11 @@ public final class Flags {
 
     // block dynamics
     /**
-     * 方块更新、计划刻和方块事件的总开关。
+     * 方块更新和计划刻的总开关。
      *
      * <p>默认允许。{@code random-ticks}、{@code block-gravity} 和直接叶子没写时跟随它的有效值。
      * 随机刻叶子没写时跟随 {@code random-ticks} 的有效值。
+     * 方块事件不受它管：其它方块的方块事件照常执行，活塞的方块事件只看 {@code pistons}。
      * 不看玩家，也不能靠 {@code build} 绕过。地形生成不使用这个开关。</p>
      */
     public static final StateFlag BLOCK_UPDATE = register(new StateFlag("block-update", true));
