@@ -532,7 +532,11 @@ public class RegionProtectionListener {
     }
 
     /**
-     * 实体受伤：按目标与来源分成五条判定路径。
+     * 实体受伤：命令直接造成的伤害放行，其余按目标与来源分成五条判定路径。
+     *
+     * <p>{@code /kill} 与不写 {@code by} 的 {@code /damage} 造成的伤害没有来源实体，
+     * 世界配置和区域都不参与判定。没有来源的其它伤害在这里按非成员查询，
+     * {@code BUILD} 为 deny 的区域里非敌对生物就吃不到这份伤害。</p>
      *
      * <ol>
      *   <li>玩家互打：攻击者与目标所在位置都要通过 {@code BUILD}，且两处
@@ -549,6 +553,10 @@ public class RegionProtectionListener {
      */
     public void onDamageEntity(DamageEntityEvent event) {
         if (event.getResult() == EventResult.ALLOW) {
+            return;
+        }
+        // 命令直接造成的伤害没有来源实体，不查询世界配置，也不查询区域。
+        if (FabricDamagePolicy.isCommandDamage(event)) {
             return;
         }
         // 伤害类型和世界配置不依赖「相关 flag 列表是否为空」。区域未启用时配置仍然生效。

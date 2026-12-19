@@ -35,10 +35,35 @@ import java.util.Set;
  * flag 和对应的关闭配置时，任一要求拒绝就拒绝。已驯服的狼在
  * {@code mobs.anti-wolf-dumbness} 为 true 时，除虚空伤害外一律取消。
  * 其它类型在伤害来源缺失时无法区分，不取消。</p>
+ *
+ * <p>{@code /kill} 与不写 {@code by} 的 {@code /damage} 造成的伤害没有来源实体，
+ * 由 {@link #isCommandDamage} 识别。这两类伤害不经过 {@link #deny(DamageEntityEvent)}，
+ * 调用方先放行。</p>
  */
 public final class FabricDamagePolicy {
 
     private FabricDamagePolicy() {
+    }
+
+    /**
+     * 判断这次伤害是否由原版的管理员命令直接造成。
+     *
+     * <p>{@code /kill} 造成的伤害类型是 {@code generic_kill}，不写 {@code by} 的
+     * {@code /damage <目标> <数值>} 是 {@code generic}，两者都不带来源实体。没有来源实体，
+     * 这次伤害就归不到任何玩家或生物名下，区域判定只能按非成员处理。原版里
+     * {@code generic_kill} 只有 {@code /kill} 在用；{@code generic} 另有蜜蜂蜇人后自毁
+     * 这一用法，同样不带来源实体，一并识别。写了伤害类型但没写 {@code by} 的
+     * {@code /damage} 与环境伤害无法区分，不在识别范围内。</p>
+     *
+     * @param event 伤害事件，可以不带伤害来源
+     * @return 伤害类型是这两种之一，并且不带任何来源实体时返回 true
+     */
+    public static boolean isCommandDamage(DamageEntityEvent event) {
+        DamageSource source = event.getDamageSource();
+        if (source == null || source.getEntity() != null || source.getDirectEntity() != null) {
+            return false;
+        }
+        return source.is(DamageTypes.GENERIC_KILL) || source.is(DamageTypes.GENERIC);
     }
 
     /**
