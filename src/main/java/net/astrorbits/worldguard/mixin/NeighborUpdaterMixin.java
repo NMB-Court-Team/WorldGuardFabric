@@ -11,7 +11,6 @@ import net.minecraft.world.level.LevelAccessor;
 import net.minecraft.world.level.block.Block;
 import net.minecraft.world.level.block.DoorBlock;
 import net.minecraft.world.level.block.FallingBlock;
-import net.minecraft.world.level.block.SpeleothemBlock;
 import net.minecraft.world.level.block.state.BlockState;
 import net.minecraft.world.level.redstone.NeighborUpdater;
 import net.minecraft.world.level.redstone.Orientation;
@@ -27,7 +26,9 @@ import javax.annotation.Nullable;
  *
  * <p>形状更新里 {@code neighborPos} 是发出格，{@code pos} 是接收格。
  * 普通方块任一格的 {@code block-update} 有效拒绝就取消。
- * 接收格是下落方块或滴水石时只看该格的 {@code block-gravity}。
+ * 接收格是下落方块时只看该格的 {@code block-gravity}。
+ * 滴水石按普通方块处理，形状更新照常重算粗细；它开始下落靠形状更新里预约的计划刻，
+ * 预约和执行仍各自按 {@code block-gravity} 把关，见 {@link SpeleothemFallMixin}。
  * 接收格和发出格是同一种门时不取消，门的两扇靠这条更新同步开合。
  * {@code executeUpdate} 的参数没有发出格坐标，发出端在收集器里取消。
  * 这里的接收格是活塞时看 {@code pistons}，其它方块看 {@code block-update}。
@@ -61,7 +62,8 @@ public interface NeighborUpdaterMixin {
     }
 
     /**
-     * 按发出格和接收格取消形状更新。两扇门之间的形状更新照常执行。
+     * 按发出格和接收格取消形状更新。两扇门之间的形状更新照常执行，接收格是下落方块时只看该格的
+     * {@code block-gravity}。
      *
      * <p>原版只改被右键的那一扇，另一扇在形状更新里采用对方的状态。拆掉一扇时发出格已经不是门，
      * 不满足这里的条件，另一扇照常留下。</p>
@@ -82,7 +84,7 @@ public interface NeighborUpdaterMixin {
             return;
         }
         Block block = level.getBlockState(pos).getBlock();
-        if (block instanceof FallingBlock || block instanceof SpeleothemBlock) {
+        if (block instanceof FallingBlock) {
             if (SectionUpdateCache.denies(server, pos, Flags.BLOCK_GRAVITY)) {
                 ci.cancel();
             }
