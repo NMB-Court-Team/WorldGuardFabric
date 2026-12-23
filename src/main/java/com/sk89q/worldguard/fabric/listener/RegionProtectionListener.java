@@ -408,6 +408,7 @@ public class RegionProtectionListener {
      *
      * <p>掉落物和经验球不在这里判断，{@code item-pickup} 只由拾取判定读取。
      * 画和物品展示框先看世界配置，区域启用后再看对应标志，标志未设置不算拒绝。
+     * 物品展示框里的物品即将被打掉时派发的也是这一事件，判定与破坏展示框相同。
      * 盔甲架只看 {@code mobs.block-armor-stand-destroy}。载具只在
      * {@code vehicle-destroy} 为拒绝时取消。</p>
      *

@@ -41,6 +41,7 @@
         "FrostedIceFormMixin",
         "IceBlockMixin",
         "ItemEntityPickupMixin",
+        "ItemFrameMixin",
         "ItemStackDurabilityMixin",
         "LavaFluidMixin",
         "LeavesBlockMixin",
