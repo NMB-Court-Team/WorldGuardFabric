@@ -33,6 +33,14 @@ object FabricFlags {
     @JvmField
     val WORLDEDIT: StateFlag = StateFlag("worldedit", true)
 
+    /** 与 entity-item-frame-destroy 一样，deny 额外禁止拆除，allow 仍需建造权限。 */
+    @JvmField
+    val ENTITY_ARMOR_STAND_DESTROY: StateFlag = StateFlag("entity-armor-stand-destroy", true)
+
+    /** 与 item-frame-rotation 一样，未设置时沿用 build，显式设置只覆盖装备和物品的更换。 */
+    @JvmField
+    val ARMOR_STAND_EQUIPMENT: StateFlag = StateFlag("armor-stand-equipment", false)
+
     /**
      * 把本模组补充的标志注册进 flag 注册表。
      *
@@ -44,6 +52,8 @@ object FabricFlags {
         val registry = WorldGuard.getInstance().flagRegistry
         registerIfAbsent(registry, INTERACT_SIGN)
         registerIfAbsent(registry, WORLDEDIT)
+        registerIfAbsent(registry, ENTITY_ARMOR_STAND_DESTROY)
+        registerIfAbsent(registry, ARMOR_STAND_EQUIPMENT)
     }
 
     private fun registerIfAbsent(registry: FlagRegistry, flag: StateFlag) {

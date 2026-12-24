@@ -3,6 +3,7 @@ package net.astrorbits.worldguard.test;
 import com.mojang.authlib.GameProfile;
 import com.sk89q.worldedit.math.BlockVector3;
 import com.sk89q.worldguard.WorldGuard;
+import com.sk89q.worldguard.fabric.FabricWorldGuardPlatform;
 import com.sk89q.worldguard.fabric.util.FabricWorlds;
 import com.sk89q.worldguard.protection.flags.Flags;
 import com.sk89q.worldguard.protection.managers.RegionManager;
@@ -11,9 +12,13 @@ import io.netty.channel.embedded.EmbeddedChannel;
 import net.fabricmc.fabric.api.gametest.v1.GameTest;
 import net.minecraft.core.BlockPos;
 import net.minecraft.core.Direction;
+import net.minecraft.core.component.DataComponents;
+import net.minecraft.core.dispenser.BlockSource;
+import net.minecraft.core.dispenser.EquipmentDispenseItemBehavior;
 import net.minecraft.core.registries.Registries;
 import net.minecraft.gametest.framework.GameTestHelper;
 import net.minecraft.network.Connection;
+import net.minecraft.network.chat.Component;
 import net.minecraft.network.protocol.PacketFlow;
 import net.minecraft.network.protocol.game.ServerboundAttackPacket;
 import net.minecraft.network.protocol.game.ServerboundInteractPacket;
@@ -38,13 +43,18 @@ import net.minecraft.world.item.ItemStack;
 import net.minecraft.world.item.Items;
 import net.minecraft.world.level.GameType;
 import net.minecraft.world.level.block.Blocks;
+import net.minecraft.world.level.block.DispenserBlock;
+import net.minecraft.world.level.block.entity.DispenserBlockEntity;
 import net.minecraft.world.phys.EntityHitResult;
 import net.minecraft.world.phys.Vec3;
 
+import java.util.Map;
 import java.util.UUID;
 
 import static com.sk89q.worldguard.protection.flags.StateFlag.State.ALLOW;
 import static com.sk89q.worldguard.protection.flags.StateFlag.State.DENY;
+import static net.astrorbits.worldguard.flags.FabricFlags.ARMOR_STAND_EQUIPMENT;
+import static net.astrorbits.worldguard.flags.FabricFlags.ENTITY_ARMOR_STAND_DESTROY;
 import static net.minecraft.world.InteractionHand.MAIN_HAND;
 import static net.minecraft.world.InteractionHand.OFF_HAND;
 
@@ -84,6 +94,7 @@ public final class EntityBuildGameTest {
             checkFrame(test, player, region, new ItemFrame(level, target, Direction.SOUTH));
             checkFrame(test, player, region, new GlowItemFrame(level, target, Direction.SOUTH));
             checkStand(test, player, region, target);
+            checkStandFlags(test, player, region, target);
             checkAllay(test, player, region, target);
             checkCart(test, player, region, target);
             var painting = new Painting(level, target, Direction.SOUTH,
@@ -198,6 +209,103 @@ public final class EntityBuildGameTest {
         attack(player, stand);
         if (!stand.isRemoved()) attack(player, stand);
         test.assertTrue(stand.isRemoved(), "Allowed stand did not break");
+    }
+
+    private static void checkStandFlags(GameTestHelper test, ServerPlayer player, ProtectedCuboidRegion region, BlockPos pos) {
+        var values = WorldGuard.getInstance().getFlagRegistry().unmarshal(Map.of(
+                "entity-armor-stand-destroy", "deny", "armor-stand-equipment", "allow"), false);
+        test.assertTrue(values.get(ENTITY_ARMOR_STAND_DESTROY) == DENY && values.get(ARMOR_STAND_EQUIPMENT) == ALLOW,
+                "Armor stand flags did not load by name");
+
+        var level = test.getLevel();
+        var stand = new ArmorStand(level, pos.getX() + .5, pos.getY(), pos.getZ() + .5);
+        stand.setShowArms(true);
+        test.assertTrue(level.addFreshEntity(stand), "Could not spawn stand with arms");
+        region.setFlag(Flags.BUILD, DENY);
+        region.setFlag(ENTITY_ARMOR_STAND_DESTROY, ALLOW);
+        region.setFlag(ARMOR_STAND_EQUIPMENT, ALLOW);
+        attack(player, stand);
+        attack(player, stand);
+        test.assertTrue(!stand.isRemoved(), "Destroy allowance bypassed build");
+
+        var tag = new ItemStack(Items.NAME_TAG);
+        tag.set(DataComponents.CUSTOM_NAME, Component.literal("Display"));
+        player.setItemInHand(OFF_HAND, tag);
+        player.connection.handleInteract(new ServerboundInteractPacket(stand.getId(), OFF_HAND, Vec3.ZERO, false));
+        test.assertTrue(!stand.hasCustomName() && !tag.isEmpty(), "Equipment permission allowed naming");
+        player.setItemInHand(MAIN_HAND, new ItemStack(Items.IRON_CHESTPLATE));
+        interact(player, stand);
+        test.assertTrue(stand.getItemBySlot(EquipmentSlot.CHEST).is(Items.IRON_CHESTPLATE)
+                && player.getMainHandItem().isEmpty(), "Equipment allowance did not override build");
+        player.setItemInHand(MAIN_HAND, new ItemStack(Items.DIAMOND_CHESTPLATE));
+        interact(player, stand);
+        test.assertTrue(stand.getItemBySlot(EquipmentSlot.CHEST).is(Items.DIAMOND_CHESTPLATE)
+                && player.getMainHandItem().is(Items.IRON_CHESTPLATE), "Allowed equipment swap failed");
+
+        region.setFlag(Flags.BUILD, ALLOW);
+        region.setFlag(ARMOR_STAND_EQUIPMENT, DENY);
+        region.setFlag(ENTITY_ARMOR_STAND_DESTROY, DENY);
+        player.setItemInHand(MAIN_HAND, ItemStack.EMPTY);
+        interact(player, stand);
+        attack(player, stand);
+        attack(player, stand);
+        test.assertTrue(!stand.isRemoved() && stand.getItemBySlot(EquipmentSlot.CHEST).is(Items.DIAMOND_CHESTPLATE)
+                && player.getMainHandItem().isEmpty(), "Build allowance bypassed stand protections");
+        player.connection.handleInteract(new ServerboundInteractPacket(stand.getId(), OFF_HAND, Vec3.ZERO, false));
+        test.assertTrue(stand.hasCustomName(), "Equipment denial blocked naming");
+
+        region.setFlag(Flags.BUILD, DENY);
+        region.setFlag(ARMOR_STAND_EQUIPMENT, ALLOW);
+        interact(player, stand);
+        test.assertTrue(player.getMainHandItem().is(Items.DIAMOND_CHESTPLATE)
+                && stand.getItemBySlot(EquipmentSlot.CHEST).isEmpty(), "Destroy denial blocked equipment changes");
+        player.setItemInHand(OFF_HAND, new ItemStack(Items.STICK));
+        player.connection.handleInteract(new ServerboundInteractPacket(stand.getId(), OFF_HAND, Vec3.ZERO, false));
+        test.assertTrue(stand.getMainHandItem().is(Items.STICK) && player.getOffhandItem().isEmpty(),
+                "Could not give a held item with the off hand");
+        region.setFlag(Flags.BUILD, ALLOW);
+        region.setFlag(ARMOR_STAND_EQUIPMENT, DENY);
+        player.connection.handleInteract(new ServerboundInteractPacket(stand.getId(), OFF_HAND, Vec3.ZERO, false));
+        test.assertTrue(stand.getMainHandItem().is(Items.STICK) && player.getOffhandItem().isEmpty(),
+                "Off hand bypassed equipment denial");
+
+        checkDispenser(test, region, pos.north(), stand);
+        region.setFlag(Flags.BUILD, ALLOW);
+        region.setFlag(ENTITY_ARMOR_STAND_DESTROY, ALLOW);
+        region.setFlag(ARMOR_STAND_EQUIPMENT, DENY);
+        player.setItemInHand(MAIN_HAND, ItemStack.EMPTY);
+        var config = FabricWorldGuardPlatform.instance().getConfigurationManager().get(FabricWorlds.of(level));
+        boolean original = config.blockEntityArmorStandDestroy;
+        try {
+            config.blockEntityArmorStandDestroy = true;
+            attack(player, stand);
+            attack(player, stand);
+            test.assertTrue(!stand.isRemoved(), "Region flag bypassed world destruction protection");
+        } finally {
+            config.blockEntityArmorStandDestroy = original;
+        }
+        attack(player, stand);
+        if (!stand.isRemoved()) attack(player, stand);
+        test.assertTrue(stand.isRemoved(), "Equipment denial blocked authorized destruction");
+        region.setFlag(ENTITY_ARMOR_STAND_DESTROY, null);
+        region.setFlag(ARMOR_STAND_EQUIPMENT, null);
+    }
+
+    private static void checkDispenser(GameTestHelper test, ProtectedCuboidRegion region, BlockPos pos, ArmorStand stand) {
+        var level = test.getLevel();
+        var state = Blocks.DISPENSER.defaultBlockState().setValue(DispenserBlock.FACING, Direction.SOUTH);
+        level.setBlockAndUpdate(pos, state);
+        var source = new BlockSource(level, pos, state, (DispenserBlockEntity) level.getBlockEntity(pos));
+        var helmet = new ItemStack(Items.IRON_HELMET);
+        EquipmentDispenseItemBehavior.INSTANCE.dispense(source, helmet);
+        test.assertTrue(stand.getItemBySlot(EquipmentSlot.HEAD).isEmpty() && helmet.getCount() == 1,
+                "Denied dispenser changed the stand or consumed an item");
+        region.setFlag(Flags.BUILD, DENY);
+        region.setFlag(ARMOR_STAND_EQUIPMENT, ALLOW);
+        EquipmentDispenseItemBehavior.INSTANCE.dispense(source, helmet);
+        test.assertTrue(stand.getItemBySlot(EquipmentSlot.HEAD).is(Items.IRON_HELMET) && helmet.isEmpty(),
+                "Allowed dispenser did not equip the stand");
+        level.setBlockAndUpdate(pos, Blocks.STONE.defaultBlockState());
     }
 
     private static void checkAllay(GameTestHelper test, ServerPlayer player, ProtectedCuboidRegion region, BlockPos pos) {

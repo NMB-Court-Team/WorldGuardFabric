@@ -30,6 +30,7 @@ import net.minecraft.world.InteractionHand
 import net.minecraft.world.entity.player.Player
 import net.minecraft.world.level.Level
 import net.minecraft.core.BlockPos
+import net.minecraft.core.dispenser.BlockSource
 import net.minecraft.server.level.ServerLevel
 import net.minecraft.server.level.ServerPlayer
 import net.minecraft.world.InteractionResult
@@ -37,6 +38,7 @@ import net.minecraft.world.damagesource.DamageSource
 import net.minecraft.world.entity.Entity
 import net.minecraft.world.entity.EntitySpawnReason
 import net.minecraft.world.entity.LivingEntity
+import net.minecraft.world.entity.decoration.ArmorStand
 import net.minecraft.world.item.BlockItem
 import net.minecraft.world.item.context.BlockPlaceContext
 import net.minecraft.world.level.block.state.BlockState
@@ -156,18 +158,27 @@ object FabricEventRegistrar {
      * 玩家右键实体（用于 `interact` 与装饰物相关 flag）。
      */
     private fun registerUseEntity() {
-        UseEntityCallback.EVENT.register { player, _, _, entity, _ ->
+        UseEntityCallback.EVENT.register { player, _, hand, entity, _ ->
             if (player.level().isClientSide) {
                 return@register InteractionResult.PASS
             }
             try {
-                val event = UseEntityEvent(Cause.create(player), entity)
+                val event = UseEntityEvent(Cause.create(player), entity, hand)
                 if (WGEventBus.fire(event).isCancelled) InteractionResult.FAIL else InteractionResult.PASS
             } catch (e: RuntimeException) {
                 WorldGuardFabricMain.LOGGER.warn("Failed to process an entity use event; allowing it.", e)
                 InteractionResult.PASS
             }
         }
+    }
+
+    /** 发射器直接穿戴装备，不经过玩家右键。区域归属取发射器位置，判定位置取盔甲架。 */
+    @JvmStatic
+    fun denyArmorStandDispense(source: BlockSource, stand: ArmorStand): Boolean {
+        val world = FabricWorlds.of(source.level()) ?: return false
+        val pos = source.pos()
+        val block = BlockRef(world, BlockVector3.at(pos.x, pos.y, pos.z), blockTypeOf(source.state()))
+        return WGEventBus.fire(UseEntityEvent(Cause.create(block), stand)).isCancelled
     }
 
     /**

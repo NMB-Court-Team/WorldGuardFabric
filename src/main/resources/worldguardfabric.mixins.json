@@ -27,6 +27,7 @@
         "EndermanTakeBlockMixin",
         "EntityStartRidingMixin",
         "EntityTypeSpawnMixin",
+        "EquipmentDispenseMixin",
         "FarmlandMoistureMixin",
         "FallingBlockMixin",
         "FarmlandTrampleMixin",

@@ -55,6 +55,7 @@ import net.minecraft.world.entity.decoration.painting.Painting;
 import net.minecraft.world.entity.item.ItemEntity;
 import net.minecraft.world.entity.vehicle.VehicleEntity;
 import net.minecraft.world.entity.vehicle.minecart.AbstractMinecartContainer;
+import net.minecraft.world.item.Items;
 import net.minecraft.world.level.block.entity.SignBlockEntity;
 
 import javax.annotation.Nullable;
@@ -413,7 +414,7 @@ public class RegionProtectionListener {
      *
      * <p>掉落物和经验球不在这里判断，{@code item-pickup} 只由拾取判定读取。
      * 破坏画、展示框、盔甲架以及打掉框内物品都要通过目标位置的建造检查。
-     * 世界配置和画、展示框的破坏标志可以额外禁止破坏。载具使用
+     * 世界配置和画、展示框、盔甲架的破坏标志可以额外禁止破坏。载具使用
      * {@code vehicle-destroy} 覆盖建造判定。</p>
      *
      * @param event 事件
@@ -443,6 +444,7 @@ public class RegionProtectionListener {
         } else if (entity instanceof ArmorStand) {
             what = "break armor stands";
             blocked = worldConfig.blockEntityArmorStandDestroy;
+            extraDenyFlag = FabricFlags.ENTITY_ARMOR_STAND_DESTROY;
         } else if (entity instanceof VehicleEntity) {
             what = "break vehicles";
         }
@@ -450,7 +452,7 @@ public class RegionProtectionListener {
         if (!blocked && worldConfig.useRegions && !isWhitelisted(event.getCause(), false)) {
             RegionQuery query = createQuery();
             RegionAssociable associable = createRegionAssociable(event.getCause());
-            // 画和展示框的破坏标志默认 ALLOW，传给 testBuild 会让非成员也能拆掉挂饰。
+            // 这三种破坏标志默认 ALLOW，传给 testBuild 会让非成员也能拆除实体。
             StateFlag[] flags = entity instanceof VehicleEntity
                     ? combine(event, Flags.DESTROY_VEHICLE) : combine(event);
             blocked = !query.testBuild(target, associable, flags)
@@ -465,7 +467,8 @@ public class RegionProtectionListener {
 
     /**
      * 玩家旋转框内物品时，{@code item-frame-rotation} 可以覆盖建造判定。
-     * 往空框放物品、给盔甲架穿戴或取下装备等改动都按建造判定。
+     * 盔甲架的装备和手持物按 {@code armor-stand-equipment} 与建造权限判定。
+     * 往空框放物品、给盔甲架命名仍单独检查建造权限。
      *
      * @param event 事件
      */
@@ -489,9 +492,12 @@ public class RegionProtectionListener {
                     || query.queryState(target, associable, combine(event)) != State.DENY;
             what = "use that";
         } else if (FabricEntityKinds.isConsideredBuildingIfUsed(entity)) {
-            if (entity instanceof ItemFrame frame && event.getCause().getFirstPlayer() != null
-                    && !frame.getItem().isEmpty()) {
+            ServerPlayer player = event.getCause().getFirstPlayer();
+            if (entity instanceof ItemFrame frame && player != null && !frame.getItem().isEmpty()) {
                 canUse = query.testBuild(target, associable, combine(event, Flags.ITEM_FRAME_ROTATE));
+            } else if (entity instanceof ArmorStand stand && !stand.isMarker()
+                    && (player == null || !player.getItemInHand(event.getHand()).is(Items.NAME_TAG))) {
+                canUse = query.testBuild(target, associable, combine(event, FabricFlags.ARMOR_STAND_EQUIPMENT));
             } else if (entity instanceof AbstractMinecartContainer) {
                 canUse = query.testBuild(target, associable, combine(event, Flags.CHEST_ACCESS));
             } else {
