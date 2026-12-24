@@ -33,6 +33,7 @@ import net.minecraft.core.BlockPos
 import net.minecraft.server.level.ServerLevel
 import net.minecraft.server.level.ServerPlayer
 import net.minecraft.world.InteractionResult
+import net.minecraft.world.damagesource.DamageSource
 import net.minecraft.world.entity.Entity
 import net.minecraft.world.entity.EntitySpawnReason
 import net.minecraft.world.entity.LivingEntity
@@ -191,15 +192,19 @@ object FabricEventRegistrar {
                         }
                     }
                 }
-                val causeEntity = source.entity ?: source.directEntity
-                val cause = causeEntity?.let { Cause.create(it) } ?: Cause.unknown()
-                val event = DamageEntityEvent(cause, entity, source)
-                !WGEventBus.fire(event).isCancelled
+                !denyDamage(entity, source)
             } catch (e: RuntimeException) {
                 WorldGuardFabricMain.LOGGER.warn("Failed to process an entity damage event; allowing it.", e)
                 true
             }
         }
+    }
+
+    /** 末地水晶等非生物不会触发 ALLOW_DAMAGE，由各自的 Mixin 调用。 */
+    @JvmStatic
+    fun denyDamage(entity: Entity, source: DamageSource): Boolean {
+        val event = DamageEntityEvent(Cause.fromDamageSource(source), entity, source)
+        return WGEventBus.fire(event).isCancelled
     }
 
     /**

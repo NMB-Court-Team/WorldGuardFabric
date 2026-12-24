@@ -1,0 +1,15 @@
+{
+  "schemaVersion": 1,
+  "id": "worldguardfabric_gametest",
+  "version": "1.0.0",
+  "name": "WorldGuard Fabric entity regression tests",
+  "environment": "server",
+  "entrypoints": {
+    "fabric-gametest": ["net.astrorbits.worldguard.test.EntityBuildGameTest"]
+  },
+  "depends": {
+    "worldguardfabric": "*",
+    "fabric-gametest-api-v1": "*",
+    "minecraft": "26.2"
+  }
+}

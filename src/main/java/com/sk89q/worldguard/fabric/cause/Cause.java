@@ -5,6 +5,7 @@ import com.sk89q.worldguard.fabric.util.BlockRef;
 import com.sk89q.worldedit.world.entity.EntityType;
 import net.minecraft.core.registries.BuiltInRegistries;
 import net.minecraft.server.level.ServerPlayer;
+import net.minecraft.world.damagesource.DamageSource;
 import net.minecraft.world.entity.AreaEffectCloud;
 import net.minecraft.world.entity.Entity;
 import net.minecraft.world.entity.EntityReference;
@@ -195,6 +196,14 @@ public final class Cause {
         Builder builder = new Builder(cause.length);
         builder.addAll(cause);
         return builder.build();
+    }
+
+    /**
+     * 优先使用造成伤害的实体，只有直接来源时从弹射物等实体追溯操作者。
+     */
+    public static Cause fromDamageSource(DamageSource source) {
+        Entity attacker = source.getEntity() != null ? source.getEntity() : source.getDirectEntity();
+        return attacker != null ? create(attacker) : unknown();
     }
 
     /**

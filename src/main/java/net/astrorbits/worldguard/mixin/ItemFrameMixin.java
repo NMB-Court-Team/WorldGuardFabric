@@ -33,8 +33,7 @@ public abstract class ItemFrameMixin {
             target = "Lnet/minecraft/world/entity/decoration/ItemFrame;dropItem(Lnet/minecraft/server/level/ServerLevel;Lnet/minecraft/world/entity/Entity;Z)V"),
             cancellable = true)
     private void wgf$guardItemDrop(ServerLevel level, DamageSource source, float damage, CallbackInfoReturnable<Boolean> cir) {
-        Cause cause = source.getEntity() == null ? Cause.unknown() : Cause.create(source.getEntity());
-        if (FabricEventRegistrar.denyRemoval((ItemFrame) (Object) this, cause)) {
+        if (FabricEventRegistrar.denyRemoval((ItemFrame) (Object) this, Cause.fromDamageSource(source))) {
             cir.setReturnValue(false);
         }
     }

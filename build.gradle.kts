@@ -220,6 +220,21 @@ val prepareRunMods = tasks.register("prepareRunMods") {
 tasks.named("runClient") { dependsOn(prepareRunMods) }
 tasks.named("runServer") { dependsOn(prepareRunMods) }
 
+// 只在显式运行集成测试时加载测试模组。使用独立测试世界，不触碰开发服和客户端。
+if (providers.gradleProperty("gameTests").isPresent) {
+    fabricApi {
+        configureTests {
+            createSourceSet.set(true)
+            modId.set("worldguardfabric_gametest")
+            enableClientGameTests.set(false)
+            clearRunDirectory.set(false)
+        }
+    }
+    dependencies {
+        add("gametestImplementation", files(faweJar))
+    }
+}
+
 tasks.processResources {
     inputs.property("version", project.version)
     inputs.property("minecraft_version", project.property("minecraft_version"))

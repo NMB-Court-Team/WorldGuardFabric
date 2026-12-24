@@ -48,7 +48,13 @@ import net.minecraft.server.level.ServerLevel;
 import net.minecraft.server.level.ServerPlayer;
 import net.minecraft.world.entity.Entity;
 import net.minecraft.world.entity.EntitySpawnReason;
-import net.minecraft.world.entity.EntityType;
+import net.minecraft.world.entity.ExperienceOrb;
+import net.minecraft.world.entity.decoration.ArmorStand;
+import net.minecraft.world.entity.decoration.ItemFrame;
+import net.minecraft.world.entity.decoration.painting.Painting;
+import net.minecraft.world.entity.item.ItemEntity;
+import net.minecraft.world.entity.vehicle.VehicleEntity;
+import net.minecraft.world.entity.vehicle.minecart.AbstractMinecartContainer;
 import net.minecraft.world.level.block.entity.SignBlockEntity;
 
 import javax.annotation.Nullable;
@@ -65,9 +71,8 @@ import java.util.List;
  * 在 {@link FabricEntityKinds}、方块分类集中在 {@link FabricBlockKinds}。</p>
  *
  * <p>本监听器只注册到 {@link WGEventBus}，由平台层在初始化时调用
- * {@link #register()} 完成挂接。事件来源分两类：破坏、使用方块、实体伤害由
- * Fabric 回调构造；放置、生成、移除与实体交互由 {@code ProtectionQuery} 构造，
- * 前者（放置）另有 Mixin 兜住原版流程。</p>
+ * {@link #register()} 完成挂接。Fabric 回调和 Mixin 派发游戏事件，
+ * {@code ProtectionQuery} 可以主动发起同样的判定。</p>
  */
 public class RegionProtectionListener {
 
@@ -407,10 +412,9 @@ public class RegionProtectionListener {
      * 实体被移除。
      *
      * <p>掉落物和经验球不在这里判断，{@code item-pickup} 只由拾取判定读取。
-     * 画和物品展示框先看世界配置，区域启用后再看对应标志，标志未设置不算拒绝。
-     * 物品展示框里的物品即将被打掉时派发的也是这一事件，判定与破坏展示框相同。
-     * 盔甲架只看 {@code mobs.block-armor-stand-destroy}。载具只在
-     * {@code vehicle-destroy} 为拒绝时取消。</p>
+     * 破坏画、展示框、盔甲架以及打掉框内物品都要通过目标位置的建造检查。
+     * 世界配置和画、展示框的破坏标志可以额外禁止破坏。载具使用
+     * {@code vehicle-destroy} 覆盖建造判定。</p>
      *
      * @param event 事件
      */
@@ -419,75 +423,49 @@ public class RegionProtectionListener {
             return;
         }
         Entity entity = event.getEntity();
-        if (entity == null) {
-            return;
-        }
-        String typeId = net.minecraft.core.registries.BuiltInRegistries.ENTITY_TYPE.getKey(entity.getType()).toString();
-        if ("minecraft:item".equals(typeId) || "minecraft:experience_orb".equals(typeId)) {
+        if (entity instanceof ItemEntity || entity instanceof ExperienceOrb) {
             return;
         }
 
         FabricWorldConfiguration worldConfig = getWorldConfig(event.getWorld());
         Location target = event.getTarget();
-        if (entity instanceof net.minecraft.world.entity.decoration.painting.Painting
-                && worldConfig.blockEntityPaintingDestroy) {
-            tellErrorMessage(event, event.getCause(), target, "break paintings");
-            event.setCancelled(true);
-            return;
-        }
-        if (entity instanceof net.minecraft.world.entity.decoration.ItemFrame
-                && worldConfig.blockEntityItemFrameDestroy) {
-            tellErrorMessage(event, event.getCause(), target, "break item frames");
-            event.setCancelled(true);
-            return;
-        }
-        if (entity instanceof net.minecraft.world.entity.decoration.ArmorStand
-                && worldConfig.blockEntityArmorStandDestroy) {
-            tellErrorMessage(event, event.getCause(), target, "break armor stands");
-            event.setCancelled(true);
-            return;
-        }
-        if (!isRegionSupportEnabled(event.getWorld()) || isWhitelisted(event.getCause(), false)) {
-            return;
+        String what = "break things";
+        boolean blocked = false;
+        StateFlag extraDenyFlag = null;
+        if (entity instanceof Painting) {
+            what = "break paintings";
+            blocked = worldConfig.blockEntityPaintingDestroy;
+            extraDenyFlag = Flags.ENTITY_PAINTING_DESTROY;
+        } else if (entity instanceof ItemFrame) {
+            what = "break item frames";
+            blocked = worldConfig.blockEntityItemFrameDestroy;
+            extraDenyFlag = Flags.ENTITY_ITEM_FRAME_DESTROY;
+        } else if (entity instanceof ArmorStand) {
+            what = "break armor stands";
+            blocked = worldConfig.blockEntityArmorStandDestroy;
+        } else if (entity instanceof VehicleEntity) {
+            what = "break vehicles";
         }
 
-        RegionQuery query = createQuery();
-        RegionAssociable associable = createRegionAssociable(event.getCause());
-        if (entity instanceof net.minecraft.world.entity.decoration.painting.Painting) {
-            if (query.queryState(target, associable, Flags.ENTITY_PAINTING_DESTROY) == State.DENY) {
-                tellErrorMessage(event, event.getCause(), target, "break paintings");
-                event.setCancelled(true);
-            }
-            return;
-        }
-        if (entity instanceof net.minecraft.world.entity.decoration.ItemFrame) {
-            if (query.queryState(target, associable, Flags.ENTITY_ITEM_FRAME_DESTROY) == State.DENY) {
-                tellErrorMessage(event, event.getCause(), target, "break item frames");
-                event.setCancelled(true);
-            }
-            return;
-        }
-        if (entity instanceof net.minecraft.world.entity.decoration.ArmorStand) {
-            return;
-        }
-        if (FabricEntityKinds.isVehicle(entityTypeOf(entity))) {
-            if (query.queryState(target, associable, Flags.DESTROY_VEHICLE) == State.DENY) {
-                tellErrorMessage(event, event.getCause(), target, "break vehicles");
-                event.setCancelled(true);
-            }
-            return;
+        if (!blocked && worldConfig.useRegions && !isWhitelisted(event.getCause(), false)) {
+            RegionQuery query = createQuery();
+            RegionAssociable associable = createRegionAssociable(event.getCause());
+            // 画和展示框的破坏标志默认 ALLOW，传给 testBuild 会让非成员也能拆掉挂饰。
+            StateFlag[] flags = entity instanceof VehicleEntity
+                    ? combine(event, Flags.DESTROY_VEHICLE) : combine(event);
+            blocked = !query.testBuild(target, associable, flags)
+                    || (extraDenyFlag != null && query.queryState(target, associable, extraDenyFlag) == State.DENY);
         }
 
-        if (!query.testBuild(target, associable, combine(event))) {
-            tellErrorMessage(event, event.getCause(), target, "break things");
+        if (blocked) {
+            tellErrorMessage(event, event.getCause(), target, what);
             event.setCancelled(true);
         }
     }
 
     /**
-     * 实体被使用：敌对／环境生物只看事件自带的 flag，装饰物按搭建行为判定，
-     * 其余按 {@code INTERACT} 判定。已经放着物品的展示框只看
-     * {@code item-frame-rotation}，未设置不取消这次旋转。
+     * 玩家旋转框内物品时，{@code item-frame-rotation} 可以覆盖建造判定。
+     * 往空框放物品、给盔甲架穿戴或取下装备等改动都按建造判定。
      *
      * @param event 事件
      */
@@ -504,14 +482,6 @@ public class RegionProtectionListener {
         RegionQuery query = createQuery();
         RegionAssociable associable = createRegionAssociable(event.getCause());
 
-        if (entity instanceof net.minecraft.world.entity.decoration.ItemFrame frame && !frame.getItem().isEmpty()) {
-            if (query.queryState(target, associable, Flags.ITEM_FRAME_ROTATE) == State.DENY) {
-                tellErrorMessage(event, event.getCause(), target, "use that");
-                event.setCancelled(true);
-            }
-            return;
-        }
-
         boolean canUse;
         String what;
         if (FabricEntityKinds.isHostile(entity) || FabricEntityKinds.isAmbient(entity) || entity instanceof ServerPlayer) {
@@ -519,7 +489,14 @@ public class RegionProtectionListener {
                     || query.queryState(target, associable, combine(event)) != State.DENY;
             what = "use that";
         } else if (FabricEntityKinds.isConsideredBuildingIfUsed(entity)) {
-            canUse = query.testBuild(target, associable, combine(event));
+            if (entity instanceof ItemFrame frame && event.getCause().getFirstPlayer() != null
+                    && !frame.getItem().isEmpty()) {
+                canUse = query.testBuild(target, associable, combine(event, Flags.ITEM_FRAME_ROTATE));
+            } else if (entity instanceof AbstractMinecartContainer) {
+                canUse = query.testBuild(target, associable, combine(event, Flags.CHEST_ACCESS));
+            } else {
+                canUse = query.testBuild(target, associable, combine(event));
+            }
             what = "change that";
         } else {
             canUse = query.testBuild(target, associable, combine(event, Flags.INTERACT));
@@ -533,7 +510,7 @@ public class RegionProtectionListener {
     }
 
     /**
-     * 实体受伤：命令直接造成的伤害放行，其余按目标与来源分成五条判定路径。
+     * 实体受伤：命令直接造成的伤害放行，其余按目标与来源判定。
      *
      * <p>{@code /kill} 与不写 {@code by} 的 {@code /damage} 造成的伤害没有来源实体，
      * 世界配置和区域都不参与判定。没有来源的其它伤害在这里按非成员查询，
@@ -546,6 +523,7 @@ public class RegionProtectionListener {
      *       列表为空时没有额外 flag，查询结果不是拒绝；</li>
      *   <li>玩家被非玩家伤害：同样查询事件自带的 flag。类型与配置判定
      *       已经先执行，空列表不会跳过它们；</li>
+     *   <li>载具按 {@code DESTROY_VEHICLE} 和建造权限判定，装饰物等按建造权限判定；</li>
      *   <li>非敌对生物（动物等）：{@code BUILD} 加 {@code DAMAGE_ANIMALS}；</li>
      *   <li>其余实体：{@code BUILD} 加 {@code INTERACT}。</li>
      * </ol>
@@ -594,6 +572,12 @@ public class RegionProtectionListener {
         } else if (target instanceof ServerPlayer) {
             canDamage = query.queryState(location, associable, combine(event)) != State.DENY;
             what = "damage that";
+        } else if (target instanceof VehicleEntity) {
+            canDamage = query.testBuild(location, associable, combine(event, Flags.DESTROY_VEHICLE));
+            what = "break vehicles";
+        } else if (FabricEntityKinds.isConsideredBuildingIfUsed(target)) {
+            canDamage = query.testBuild(location, associable, combine(event));
+            what = "change that";
         } else if (FabricEntityKinds.isNonHostile(target)) {
             canDamage = query.testBuild(location, associable, combine(event, Flags.DAMAGE_ANIMALS));
             what = "harm that";
@@ -821,18 +805,6 @@ public class RegionProtectionListener {
      */
     private static Location toLocation(Entity entity) {
         return new Location(FabricWorlds.of(entity), entity.getX(), entity.getY(), entity.getZ());
-    }
-
-    /**
-     * 取得实体的 WorldEdit 实体类型。
-     *
-     * @param entity 实体
-     * @return 实体类型
-     */
-    @Nullable
-    private static com.sk89q.worldedit.world.entity.EntityType entityTypeOf(Entity entity) {
-        return com.sk89q.worldedit.world.entity.EntityType.REGISTRY.get(
-                net.minecraft.core.registries.BuiltInRegistries.ENTITY_TYPE.getKey(entity.getType()).toString());
     }
 
 }

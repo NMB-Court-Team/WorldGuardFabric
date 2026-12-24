@@ -33,7 +33,7 @@ public abstract class BlockAttachedDestroyMixin {
      */
     @Inject(method = "hurtServer", at = @At("HEAD"), cancellable = true)
     private void wgf$guardHurt(ServerLevel level, DamageSource source, float damage, CallbackInfoReturnable<Boolean> cir) {
-        if (wgf$deny(source.getEntity() == null ? Cause.unknown() : Cause.create(source.getEntity()))) {
+        if (wgf$deny(Cause.fromDamageSource(source))) {
             cir.setReturnValue(false);
         }
     }

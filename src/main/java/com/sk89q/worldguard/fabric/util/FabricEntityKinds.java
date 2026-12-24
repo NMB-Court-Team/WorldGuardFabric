@@ -5,11 +5,13 @@ import net.minecraft.world.entity.Entity;
 import net.minecraft.world.entity.LivingEntity;
 import net.minecraft.world.entity.ambient.AmbientCreature;
 import net.minecraft.world.entity.animal.Animal;
+import net.minecraft.world.entity.animal.allay.Allay;
+import net.minecraft.world.entity.boss.enderdragon.EndCrystal;
 import net.minecraft.world.entity.decoration.ArmorStand;
-import net.minecraft.world.entity.decoration.HangingEntity;
-import net.minecraft.world.entity.decoration.LeashFenceKnotEntity;
+import net.minecraft.world.entity.decoration.BlockAttachedEntity;
 import net.minecraft.world.entity.monster.Enemy;
 import net.minecraft.world.entity.npc.villager.AbstractVillager;
+import net.minecraft.world.entity.vehicle.minecart.AbstractMinecartContainer;
 
 import javax.annotation.Nullable;
 
@@ -96,18 +98,20 @@ public final class FabricEntityKinds {
     }
 
     /**
-     * 判断实体是否属于「使用时按搭建行为处理」的装饰物。
+     * 判断实体是否按建造行为保护。
      *
-     * <p>物品展示框、画、盔甲架、拴绳结这类实体被右键时应当检查放置类
-     * 权限，而不是只检查交互权限。</p>
+     * <p>与上游 Entities.isConsideredBuildingIfUsed 一致。BlockAttachedEntity
+     * 包含普通与发光展示框、画、拴绳结。</p>
      *
      * @param entity 实体
      * @return 是否按搭建行为处理
      */
     public static boolean isConsideredBuildingIfUsed(Entity entity) {
-        return entity instanceof HangingEntity
+        return entity instanceof BlockAttachedEntity
                 || entity instanceof ArmorStand
-                || entity instanceof LeashFenceKnotEntity;
+                || entity instanceof EndCrystal
+                || entity instanceof Allay
+                || entity instanceof AbstractMinecartContainer;
     }
 
 }

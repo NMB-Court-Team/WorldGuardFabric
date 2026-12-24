@@ -70,13 +70,8 @@ public class FabricPermissionsProvider implements CoreMcPermissionsProvider {
         if (separator < 1 || separator >= permission.length() - 1) {
             return null;
         }
-        try {
-            return Identifier.fromNamespaceAndPath(
-                    permission.substring(0, separator),
-                    permission.substring(separator + 1));
-        } catch (IllegalArgumentException e) {
-            return null;
-        }
+        // 世界名可能含空格或大写字母。无效的 bypass 节点不能中断区域判定。
+        return Identifier.tryBuild(permission.substring(0, separator), permission.substring(separator + 1));
     }
 
     /**

@@ -28,8 +28,7 @@ public abstract class VehicleDestroyMixin {
      */
     @Inject(method = "hurtServer", at = @At("HEAD"), cancellable = true)
     private void wgf$guardHurt(ServerLevel level, DamageSource source, float damage, CallbackInfoReturnable<Boolean> cir) {
-        Cause cause = source.getEntity() == null ? Cause.unknown() : Cause.create(source.getEntity());
-        if (FabricEventRegistrar.denyRemoval((VehicleEntity) (Object) this, cause)) {
+        if (FabricEventRegistrar.denyRemoval((VehicleEntity) (Object) this, Cause.fromDamageSource(source))) {
             cir.setReturnValue(false);
         }
     }
