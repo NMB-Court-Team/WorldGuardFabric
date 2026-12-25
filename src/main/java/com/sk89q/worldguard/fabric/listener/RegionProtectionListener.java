@@ -41,9 +41,6 @@ import com.sk89q.worldguard.protection.flags.StateFlag;
 import com.sk89q.worldguard.protection.flags.StateFlag.State;
 import com.sk89q.worldguard.protection.regions.RegionQuery;
 import net.astrorbits.worldguard.flags.FabricFlags;
-import net.minecraft.core.BlockPos;
-import net.minecraft.network.chat.ClickEvent;
-import net.minecraft.network.chat.Component;
 import net.minecraft.server.level.ServerLevel;
 import net.minecraft.server.level.ServerPlayer;
 import net.minecraft.world.entity.Entity;
@@ -56,7 +53,6 @@ import net.minecraft.world.entity.item.ItemEntity;
 import net.minecraft.world.entity.vehicle.VehicleEntity;
 import net.minecraft.world.entity.vehicle.minecart.AbstractMinecartContainer;
 import net.minecraft.world.item.Items;
-import net.minecraft.world.level.block.entity.SignBlockEntity;
 
 import javax.annotation.Nullable;
 import java.util.ArrayList;
@@ -210,10 +206,9 @@ public class RegionProtectionListener {
      * 继续按开关类方块检查 {@code use} 与 {@code interact}。
      * 告示牌额外先查本模组的 {@code interact-sign}。染料染色与发光墨囊上发光
      * 属于同一次右键，没有单独标志。{@code deny} 直接取消这次右键（点击事件、
-     * 文本编辑、染色与上发光一并挡住）；{@code allow} 且被点牌面存在服务端会
-     * 执行的点击事件时放行整次右键，染色与上发光不再看 {@code interact}；
-     * 未设置，或 {@code allow} 但该面没有这类事件时，继续走下列常规判定，
-     * 因此 {@code build}/{@code interact} 的拒绝依旧生效。</p>
+     * 文本编辑、染色与上发光一并挡住）；{@code allow} 直接放行整次右键，压过
+     * {@code build}、{@code interact} 等本次判定会查询的全部区域 flag，点击事件、
+     * 文本编辑、染色与上发光都在放行范围内；未设置时继续走下列常规判定。</p>
      *
      * @param event 事件
      */
@@ -243,15 +238,14 @@ public class RegionProtectionListener {
             }
 
             if (type != null && FabricBlockKinds.isSign(type)) {
-                // interact-sign 只压过区域 flag 组合。deny 取消这次右键，染色与上发光
-                // 一并挡住。allow 且该面有服务端点击事件时放行整次右键，不再看 interact。
-                // 未设置，或 allow 但没有这类事件时，继续走下面的常规判定。
+                // interact-sign 是告示牌右键的最高优先级开关：deny 取消这次右键，
+                // allow 放行整次右键并压过本次判定会查询的全部区域 flag。
                 State signState = query.queryState(target, associable, FabricFlags.INTERACT_SIGN);
                 if (signState == State.DENY) {
                     tellErrorMessage(event, event.getCause(), target, "use that");
                     return false;
                 }
-                if (signState == State.ALLOW && hasServerClickEvent(event, target)) {
+                if (signState == State.ALLOW) {
                     return true;
                 }
             }
@@ -291,38 +285,6 @@ public class RegionProtectionListener {
             }
             return true;
         });
-    }
-
-    /**
-     * 判断被右键的告示牌那一面是否存在服务端会执行的点击事件。
-     *
-     * <p>原版只执行命令、对话框与自定义动作三类点击事件，网址、复制与翻页
-     * 只在客户端处理。因此这三类之外的事件不视为「有内容可点」，右键仍按
-     * 原有规则处理，避免玩家借 {@code allow} 打开文本编辑器改字。</p>
-     *
-     * @param event  事件
-     * @param target 被右键的方块位置
-     * @return 是否存在服务端执行的点击事件
-     */
-    private static boolean hasServerClickEvent(UseBlockEvent event, Location target) {
-        ServerPlayer player = event.getCause().getFirstPlayer();
-        if (player == null) {
-            return false;
-        }
-        BlockPos pos = new BlockPos(target.getBlockX(), target.getBlockY(), target.getBlockZ());
-        if (!(player.level().getBlockEntity(pos) instanceof SignBlockEntity sign)) {
-            return false;
-        }
-        boolean frontText = sign.isFacingFrontText(player);
-        for (Component message : sign.getText(frontText).getMessages(player.isTextFilteringEnabled())) {
-            ClickEvent click = message.getStyle().getClickEvent();
-            if (click instanceof ClickEvent.RunCommand
-                    || click instanceof ClickEvent.ShowDialog
-                    || click instanceof ClickEvent.Custom) {
-                return true;
-            }
-        }
-        return false;
     }
 
     /**
