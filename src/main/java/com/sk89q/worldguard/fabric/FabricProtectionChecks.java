@@ -346,9 +346,14 @@ public final class FabricProtectionChecks {
      * <p>活塞底座的 {@code pistons} 有效拒绝时，整个移动不开始。有效允许时，
      * 先用原版的结构解析器算出真正会移动与被破坏的方块，再检查两类位置：被推
      * 方块的<b>目标位置</b>（是否推入保护区）与<b>被破坏的方块</b>（是否拆掉保护
-     * 区内的方块）。被推方块的原始位置不单独检查，因为它已经被玩家合法占用，真正
-     * 改变世界的是目标位置。被推方块的目标位置检查 {@code build}、{@code block-place}
-     * 和 {@code pistons}。被破坏的方块检查 {@code build}、{@code block-break} 和 {@code pistons}。</p>
+     * 区内的方块）。被推方块的原始位置不单独检查，区域保护仅按目标位置以及会被破坏
+     * 的方块位置判定。被推方块的目标位置需通过 {@code build} 与
+     * {@code block-place} 检查，被破坏的方块需通过 {@code build} 与
+     * {@code block-break} 检查；两者还都要求 {@code pistons} 不是明确的拒绝值。
+     * {@code pistons} 的默认值为允许，未设置时不会覆盖 {@code build} 的区域保护。</p>
+     *
+     * <p>调用时原版已按当前动作处理完活塞头：伸出时活塞头尚未生成，收回时活塞头已被移除。
+     * 这样解析器看到的世界和原版实际移动时看到的一致。</p>
      *
      * @param level     世界
      * @param pistonPos 活塞底座坐标
@@ -378,15 +383,12 @@ public final class FabricProtectionChecks {
             RegionQuery query = query();
             Direction pushDirection = extending ? direction : direction.getOpposite();
             for (BlockPos pos : resolver.getToPush()) {
-                BlockPos destination = pos.relative(pushDirection);
-                if (!query.testBuild(at(world, destination), NON_MEMBER,
-                        Flags.BUILD, Flags.BLOCK_PLACE, Flags.PISTONS)) {
+                if (deniesPistonTarget(query, world, pos.relative(pushDirection), Flags.BLOCK_PLACE)) {
                     return true;
                 }
             }
             for (BlockPos pos : resolver.getToDestroy()) {
-                if (!query.testBuild(at(world, pos), NON_MEMBER,
-                        Flags.BUILD, Flags.BLOCK_BREAK, Flags.PISTONS)) {
+                if (deniesPistonTarget(query, world, pos, Flags.BLOCK_BREAK)) {
                     return true;
                 }
             }
@@ -394,6 +396,24 @@ public final class FabricProtectionChecks {
         } catch (RuntimeException e) {
             return false;
         }
+    }
+
+    /**
+     * 判断活塞在指定位置移动方块是否被区域规则拒绝。
+     *
+     * <p>位置需通过 {@code build} 与 {@code buildFlag} 检查，且 {@code pistons}
+     * 不能是明确的拒绝值；{@code pistons} 未设置时按允许处理，不会覆盖区域保护。</p>
+     *
+     * @param query     区域查询
+     * @param world     世界
+     * @param pos       被改变世界的位置
+     * @param buildFlag 与操作对应的标志，移动方块时是 {@code block-place}，破坏方块时是 {@code block-break}
+     * @return 是否拒绝
+     */
+    private static boolean deniesPistonTarget(RegionQuery query, World world, BlockPos pos, StateFlag buildFlag) {
+        Location location = at(world, pos);
+        return !query.testBuild(location, NON_MEMBER, Flags.BUILD, buildFlag)
+                || query.queryState(location, NON_MEMBER, Flags.PISTONS) == StateFlag.State.DENY;
     }
 
     /**
