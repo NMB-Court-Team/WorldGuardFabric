@@ -14,6 +14,7 @@ import com.sk89q.worldguard.protection.flags.Flags;
 import com.sk89q.worldguard.protection.flags.StateFlag;
 import com.sk89q.worldguard.domains.Association;
 import com.sk89q.worldguard.protection.association.Associables;
+import com.sk89q.worldguard.protection.association.DelayedRegionOverlapAssociation;
 import com.sk89q.worldguard.protection.association.RegionAssociable;
 import com.sk89q.worldguard.protection.regions.ProtectedRegion;
 import com.sk89q.worldguard.protection.regions.RegionQuery;
@@ -1172,8 +1173,14 @@ public final class FabricWorldRules {
      * <p>{@code event-handling.ignore-hopper-item-move-events} 为 {@code true}，
      * 区域未启用，或漏斗被红石关掉时，不取消。冷却中的漏斗由调用方跳过。
      * 漏斗输出方向上的位置，或正上方的位置，{@code chest-access} 或 {@code build}
-     * 为拒绝时取消。此时 {@code event-handling.break-hoppers-on-denied-move}
-     * 为 {@code true} 会拆掉漏斗并掉落它和里面的物品。未设置和允许都不取消。
+     * 为拒绝时取消。目标位置以漏斗所在位置为来源区域，按非玩家区域重叠关联判定：
+     * 目标区域与漏斗所在区域相同或为其子区域时按所有者判定；
+     * 来源为空且目标为全局区域，或目标区域及其祖先区域的有效
+     * {@code nonplayer-protection-domains} 与来源区域有交集时同样按所有者判定；
+     * 其余情况按非成员判定。{@code protection.use-max-priority-association}
+     * 开启时只考虑最高优先级的来源区域。搬运被拒绝时，若
+     * {@code event-handling.break-hoppers-on-denied-move} 为 {@code true}，
+     * 会拆掉漏斗并掉落它和里面的物品。未设置和允许都不取消。
      * 漏斗是空的时不看输出方向；漏斗已满时不看上方。</p>
      *
      * @param level 世界
@@ -1204,8 +1211,9 @@ public final class FabricWorldRules {
                 full = false;
             }
         }
-        boolean denied = (!empty && deniesHopperSpot(level, pos.relative(state.getValue(HopperBlock.FACING))))
-                || (!full && deniesHopperSpot(level, pos.above()));
+        boolean denied = (!empty && deniesHopperSpot(level, pos,
+                pos.relative(state.getValue(HopperBlock.FACING)), config.useMaxPriorityAssociation))
+                || (!full && deniesHopperSpot(level, pos, pos.above(), config.useMaxPriorityAssociation));
         if (!denied) {
             return false;
         }
@@ -1545,21 +1553,28 @@ public final class FabricWorldRules {
     }
 
     /**
-     * 非成员在该位置的 {@code chest-access} 或 {@code build} 为拒绝时返回 {@code true}。
-     * 未设置和允许都返回 {@code false}。查询失败时返回 {@code false}。
+     * 判断漏斗在目标位置的搬运是否被拒绝。
+     *
+     * <p>目标位置的 {@code chest-access} 或 {@code build} 为拒绝时返回 {@code true}。
+     * 归属以漏斗位置为来源，按非玩家区域重叠关联判定。未设置和允许都返回 {@code false}。
+     * 查询失败时返回 {@code false}。</p>
      *
      * @param level 世界
-     * @param pos 漏斗要读取或写入的位置
+     * @param hopperPos 漏斗位置
+     * @param targetPos 漏斗要读取或写入的位置
+     * @param useMaxPriorityAssociation 是否只考虑最高优先级的来源区域
      * @return 这次搬运应被拒绝时返回 {@code true}
      */
-    private static boolean deniesHopperSpot(Level level, BlockPos pos) {
+    private static boolean deniesHopperSpot(Level level, BlockPos hopperPos, BlockPos targetPos,
+                                            boolean useMaxPriorityAssociation) {
         RegionQuery query = query();
         if (query == null) {
             return false;
         }
         try {
-            RegionAssociable associable = Associables.constant(Association.NON_MEMBER);
-            Location location = location(level, pos);
+            RegionAssociable associable = new DelayedRegionOverlapAssociation(
+                    query, location(level, hopperPos), useMaxPriorityAssociation);
+            Location location = location(level, targetPos);
             if (query.queryState(location, associable, Flags.CHEST_ACCESS) == StateFlag.State.DENY) {
                 return true;
             }
