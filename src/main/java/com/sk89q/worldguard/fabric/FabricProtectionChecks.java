@@ -26,6 +26,7 @@ import com.sk89q.worldguard.LocalPlayer;
 import com.sk89q.worldguard.WorldGuard;
 import com.sk89q.worldguard.domains.Association;
 import com.sk89q.worldguard.protection.association.Associables;
+import com.sk89q.worldguard.protection.association.DelayedRegionOverlapAssociation;
 import com.sk89q.worldguard.protection.association.RegionAssociable;
 import com.sk89q.worldguard.protection.flags.Flags;
 import com.sk89q.worldguard.protection.flags.StateFlag;
@@ -352,6 +353,13 @@ public final class FabricProtectionChecks {
      * {@code block-break} 检查；两者还都要求 {@code pistons} 不是明确的拒绝值。
      * {@code pistons} 的默认值为允许，未设置时不会覆盖 {@code build} 的区域保护。</p>
      *
+     * <p>目标位置的检查以活塞底座所在区域为来源，按非玩家区域重叠关联判定：目标区域与来源区域
+     * 相同或为其子区域时按所有者判定；来源为空且目标为全局区域、或目标区域或其祖先区域的有效
+     * {@code nonplayer-protection-domains} 与来源区域有交集时同样按所有者判定；其余情况按非成员
+     * 判定。开启 {@code protection.use-max-priority-association} 时，重叠判定只考虑最高优先级的
+     * 来源区域。活塞按所有者参与 {@code build}、{@code block-place}、{@code block-break} 与
+     * {@code pistons} 判定。</p>
+     *
      * <p>调用时原版已按当前动作处理完活塞头：伸出时活塞头尚未生成，收回时活塞头已被移除。
      * 这样解析器看到的世界和原版实际移动时看到的一致。</p>
      *
@@ -381,14 +389,16 @@ public final class FabricProtectionChecks {
             }
 
             RegionQuery query = query();
+            RegionAssociable associable = new DelayedRegionOverlapAssociation(
+                    query, at(world, pistonPos), config.useMaxPriorityAssociation);
             Direction pushDirection = extending ? direction : direction.getOpposite();
             for (BlockPos pos : resolver.getToPush()) {
-                if (deniesPistonTarget(query, world, pos.relative(pushDirection), Flags.BLOCK_PLACE)) {
+                if (deniesPistonTarget(query, world, pos.relative(pushDirection), Flags.BLOCK_PLACE, associable)) {
                     return true;
                 }
             }
             for (BlockPos pos : resolver.getToDestroy()) {
-                if (deniesPistonTarget(query, world, pos, Flags.BLOCK_BREAK)) {
+                if (deniesPistonTarget(query, world, pos, Flags.BLOCK_BREAK, associable)) {
                     return true;
                 }
             }
@@ -404,16 +414,18 @@ public final class FabricProtectionChecks {
      * <p>位置需通过 {@code build} 与 {@code buildFlag} 检查，且 {@code pistons}
      * 不能是明确的拒绝值；{@code pistons} 未设置时按允许处理，不会覆盖区域保护。</p>
      *
-     * @param query     区域查询
-     * @param world     世界
-     * @param pos       被改变世界的位置
-     * @param buildFlag 与操作对应的标志，移动方块时是 {@code block-place}，破坏方块时是 {@code block-break}
+     * @param query      区域查询
+     * @param world      世界
+     * @param pos        被改变世界的位置
+     * @param buildFlag  与操作对应的标志，移动方块时是 {@code block-place}，破坏方块时是 {@code block-break}
+     * @param associable 区域关联者，用于按活塞底座所在区域确定成员身份
      * @return 是否拒绝
      */
-    private static boolean deniesPistonTarget(RegionQuery query, World world, BlockPos pos, StateFlag buildFlag) {
+    private static boolean deniesPistonTarget(RegionQuery query, World world, BlockPos pos, StateFlag buildFlag,
+                                              RegionAssociable associable) {
         Location location = at(world, pos);
-        return !query.testBuild(location, NON_MEMBER, Flags.BUILD, buildFlag)
-                || query.queryState(location, NON_MEMBER, Flags.PISTONS) == StateFlag.State.DENY;
+        return !query.testBuild(location, associable, Flags.BUILD, buildFlag)
+                || query.queryState(location, associable, Flags.PISTONS) == StateFlag.State.DENY;
     }
 
     /**
